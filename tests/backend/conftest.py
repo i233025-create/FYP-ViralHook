@@ -22,6 +22,17 @@ WORKSPACE_ROOT = Path(__file__).parent.parent.parent.resolve()
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
+# Tests never load models: in the video venv (diffusers + CUDA) clip generation
+# would otherwise switch on by itself (VIDEO_CLIP_GEN=auto) and load LTX-Video.
+os.environ["VIDEO_CLIP_GEN"] = "off"
+# Renders stay in-process (with the tests' fakes) even when a local .env sets
+# VIDEO_PYTHON; load_dotenv never overrides a variable that is already set.
+os.environ["VIDEO_PYTHON"] = ""
+# Guard rails: the LLM classifier and the frame check (NSFW model, CLIP) stay
+# off unless a test switches them on — the blocklist and prompt guard always run.
+os.environ["GUARDRAIL_LLM"] = "0"
+os.environ["GUARDRAIL_FRAMES"] = "0"
+
 
 # ── Markers ───────────────────────────────────────────────────────────────────
 def pytest_configure(config):

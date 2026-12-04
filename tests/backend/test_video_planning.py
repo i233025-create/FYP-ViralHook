@@ -181,3 +181,29 @@ class TestShotPlanner:
     def test_image_prompt_includes_creator_look(self):
         prompt = image_prompt("woman running", "trail", look=["warm golden light", "city street"])
         assert "warm golden light, city street" in prompt
+
+
+# ─── Topic anchor: every shot names the video's subject ───────────────────────
+
+def test_topic_terms_drop_request_filler():
+    from pipeline.video.shot_planner import topic_terms
+    assert topic_terms("tell me about different types of balls in cricket and their usage") == ["balls", "cricket"]
+    assert topic_terms("ViralHook Production") == []
+
+
+def test_plan_queries_anchor_topic_without_llm():
+    from pipeline.video.shot_planner import plan_queries
+    topic = "tell me about different types of balls in cricket and their usage"
+    queries, source = plan_queries("Red ball in focus", "red ball test cricket main original hai", 3,
+                                   use_llm=False, topic=topic)
+    assert source == "keywords"
+    assert all(q.startswith("cricket red ball") for q in queries)    # "ball" already there
+    queries, _ = plan_queries("Tag someone", "dost ko tag kro, ap kya khelte hain", 2,
+                              use_llm=False, topic=topic)
+    assert all("cricket" in q for q in queries)
+
+
+def test_keywords_skip_roman_urdu_function_words():
+    from pipeline.video.shot_planner import keywords
+    assert keywords("red ball test cricket main original hai, zyada time lene wala") == \
+        ["red", "ball", "test", "cricket", "original"]

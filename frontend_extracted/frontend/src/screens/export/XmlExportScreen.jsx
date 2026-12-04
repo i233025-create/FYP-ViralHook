@@ -1,10 +1,9 @@
 import { useState } from 'react'
 import { FileCode, Download, ArrowRight, ArrowLeft, Check, Minus } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
-import { exportXML } from '../../services/api'
+import { exportXML, updateContent } from '../../services/api'
 import { Btn, Card, Page, PageHero, Alert, ActionBar, Stat, Tile } from '../../components/ui'
 import JobProgress from '../../components/JobProgress'
-import { MOCK_XML_SUMMARY } from '../../data/mockData'
 import { TimelinePreview } from '../../components/previews'
 
 const EXPORT_STEPS = [
@@ -32,6 +31,7 @@ export default function XmlExportScreen() {
       setXml(x)
       setExportXML(x)
       setPhase('done')
+      updateContent(productionPlan?.contentId, { xmlExported: true })
     } catch (err) {
       setError(err?.message || 'XML export failed. Check that the backend is running.')
       setPhase('idle')
@@ -48,10 +48,13 @@ export default function XmlExportScreen() {
     URL.revokeObjectURL(url)
   }
 
-  const s = MOCK_XML_SUMMARY
+  // What pipeline/json_to_premiere_xml.py writes for this plan
+  const planScenes = productionPlan?.scenes || []
+  const captioned = planScenes.filter((sc) => (sc.caption || '').trim()).length
   const contents = [
-    ['Timeline', s.timeline], [`${s.clips} clips`, true], ['Timestamps', s.timestamps], ['Clip ordering', s.clipOrdering],
-    ['Trims / cuts', s.trimsAndCuts], ['Captions', s.captions], [`${s.audioTracks} audio track`, true], [s.transitions, true],
+    ['Timeline', planScenes.length > 0], [`${planScenes.length} clips`, planScenes.length > 0],
+    ['Timestamps', true], ['Clip ordering', true], ['Trims / cuts', true],
+    [`${captioned} captions`, captioned > 0], ['1 audio track (voiceover slots)', true], ['Cross-dissolve between scenes', true],
   ]
 
   return (

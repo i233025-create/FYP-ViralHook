@@ -8,9 +8,11 @@ Endpoints:
 
   /auth/*                         → sign up, log in, sessions (backend/auth.py)
   /billing/*                      → plans, usage, checkout (backend/billing.py)
+  /content, /publish/*, /captions → library, scheduling, captions (backend/content.py)
   Script generation, research and video renders use plan credits (402 when used up).
   GET  /health
   GET  /onboarding/profile        → reads creator_profile.json → frontend profile shape
+  POST /onboarding/new-creator    → starting profile from a form (no videos yet)
   POST /onboarding/upload         → save videos, run Module 1 + 2 in background (returns job_id)
   GET  /onboarding/status/{job_id}→ extraction progress
   POST /research/trends           → Research Agent: trending topics from real YouTube Shorts
@@ -44,7 +46,7 @@ from typing import List, Optional
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
 # ── Paths & env ───────────────────────────────────────────────────────────────
@@ -54,12 +56,13 @@ sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / "module1_style_extraction" / ".env")
 load_dotenv(ROOT / ".env")
 
-from backend import auth, billing  # noqa: E402
+from backend import auth, billing, content  # noqa: E402
 from backend.billing import Meter, metered  # noqa: E402
 from backend.config import get_settings  # noqa: E402
-from backend.db import migrate  # noqa: E402
+from backend.db import get_db, migrate  # noqa: E402
 from backend.models import User  # noqa: E402
 from backend.workspace import Workspace, child_dir, current_workspace  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
 
 # ── App ───────────────────────────────────────────────────────────────────────
 @asynccontextmanager
@@ -79,6 +82,7 @@ app.add_middleware(
 )
 app.include_router(auth.router)
 app.include_router(billing.router)
+app.include_router(content.router)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -144,6 +148,7 @@ def _script_to_variant(script, metadata: dict, topic: str, index: int) -> dict:
         "structureAlignment": _score_pct(scores, "structure"),
         "timingFit":          _score_pct(scores, "timing"),
         "overall":            _score_pct(scores, "overall"),
+        "languageOk":         scores.get("language_ok", True),
         "scenes": scenes,
         "mode": metadata.get("mode", "full_pipeline"),
         "regenTriggered": metadata.get("regen_triggered", False),
@@ -152,11 +157,18 @@ def _script_to_variant(script, metadata: dict, topic: str, index: int) -> dict:
     }
 
 
-def _raw_profile_to_frontend(raw: dict, handle: str = "", niche: str = "") -> dict:
+def _raw_profile_to_frontend(raw: dict, handle: str = "", niche: str = "", meta: dict | None = None,
+                             counts: dict | None = None, analyzed: int | None = None) -> dict:
     """
     Translate creator_profile.json (Module 1 output) → frontend CreatorProfile shape.
     Matches the shape used by DashboardScreen and ExperiencedCreatorScreen.
+    `meta` (creator_meta.json: name, handle, niche, type) fills what the
+    request does not give; `counts` are the content library's status counts.
     """
+    meta = meta or {}
+    counts = counts or {}
+    handle = handle or meta.get("handle", "")
+    niche = niche or meta.get("niche", "")
     hooks = raw.get("signature_hooks", [])
     dominant_hook = hooks[0] if hooks else "Contrarian"
 
@@ -173,22 +185,26 @@ def _raw_profile_to_frontend(raw: dict, handle: str = "", niche: str = "") -> di
     if not resolved_handle.startswith("@"):
         resolved_handle = "@" + resolved_handle
 
-    name = resolved_handle.lstrip("@").replace("_", " ").title()
+    name = meta.get("name") or resolved_handle.lstrip("@").replace("_", " ").title()
+    creator_type = meta.get("type") or ("new" if raw.get("_source") == "new_creator" else "experienced")
+    if analyzed is None:
+        analyzed = raw.get("_analyzed_videos", 0)
 
     return {
         "id": "cp_real",
-        "type": "experienced",
+        "type": creator_type,
         "name": name,
         "handle": resolved_handle,
         "niche": resolved_niche,
         "dominantHookType": dominant_hook,
         "dominantStructure": structure,
         "styleSummary": style_summary,
-        "analyzedVideos": raw.get("_analyzed_videos", 3),   # stored by pipeline if available
-        "drafts": 0,
-        "scheduled": 0,
-        "published": 0,
-        "pocNote": True,
+        "contentPreferences": meta.get("contentPreferences", ""),
+        "analyzedVideos": analyzed,
+        "drafts": counts.get("Draft", 0),
+        "scheduled": counts.get("Scheduled", 0),
+        "published": counts.get("Published", 0),
+        "pocNote": creator_type == "experienced",
         # Pass raw profile through so frontend can show extra detail if needed
         "rawProfile": raw,
     }
@@ -200,6 +216,15 @@ def _raw_profile_to_frontend(raw: dict, handle: str = "", niche: str = "") -> di
 
 class ResearchRequest(BaseModel):
     niche: str = "Tech"
+    # None = automatic: ("en", "ur") for a creator with Roman Urdu transcripts, else TREND_LANGUAGES
+    languages: Optional[List[str]] = None
+
+
+class NewCreatorRequest(BaseModel):
+    name: str
+    handle: str
+    niche: str
+    contentPreferences: str = ""
 
 class ScriptRequest(BaseModel):
     topic: str
@@ -214,6 +239,23 @@ class VideoRequest(BaseModel):
     mode: str = "personalised"       # "personalised" | "generic" (baseline)
     assetLibraryId: Optional[str] = None            # from /assets/upload
     sceneAssets: Optional[dict[str, Optional[str]]] = None   # reviewed: scene index → photo name | null
+
+
+class VideoEditRequest(BaseModel):
+    jobId: str                       # the finished render to change
+    scene: int                       # scene index in its timeline
+    kind: str                        # "swap" | "text"
+    option: Optional[str] = None     # swap: visual_options.OPTION_IDS
+    description: Optional[str] = Field(default=None, max_length=400)   # swap: custom / suggestion
+    voiceover: Optional[str] = Field(default=None, max_length=1200)    # text edits
+    caption: Optional[str] = Field(default=None, max_length=300)
+    visual: Optional[str] = Field(default=None, max_length=400)
+
+
+class VisualOptionsRequest(BaseModel):
+    jobId: str
+    scene: int
+    suggest: bool = True             # also ask the LLM for 3 scene-specific ideas
 
 
 class AssetMatchRequest(BaseModel):
@@ -243,7 +285,8 @@ def health():
 # ── Task 1: Creator Profile ───────────────────────────────────────────────────
 
 @app.get("/onboarding/profile")
-def get_creator_profile(handle: str = "", niche: str = "", ws: Workspace = Depends(current_workspace)):
+def get_creator_profile(handle: str = "", niche: str = "", ws: Workspace = Depends(current_workspace),
+                        user: User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
     """
     GET /onboarding/profile?handle=@creator&niche=Tech
 
@@ -268,8 +311,62 @@ def get_creator_profile(handle: str = "", niche: str = "", ws: Workspace = Depen
             if key in multimodal:
                 raw[key] = multimodal[key]
 
-    profile = _raw_profile_to_frontend(raw, handle=handle, niche=niche)
+    analyzed = raw.get("_analyzed_videos")
+    if analyzed is None and paths.input_videos.exists():
+        analyzed = sum(1 for p in paths.input_videos.iterdir() if p.suffix.lower() in VIDEO_EXTENSIONS)
+    profile = _raw_profile_to_frontend(raw, handle=handle, niche=niche, meta=ws.read_meta(),
+                                       counts=content.status_counts(db, user.id), analyzed=analyzed or 0)
     return {"profile": profile}
+
+
+DEFAULT_NEW_HOOKS = ["Curiosity Gap", "Bold Claim", "Contrarian"]
+
+
+def _new_creator_profile(body: "NewCreatorRequest") -> dict:
+    """creator_profile.json (Module 1 shape) for a creator with no videos yet."""
+    niche = body.niche.strip()
+    prefs = body.contentPreferences.strip()
+    # Short phrases from what they want to make → recurring topics (research queries, creator fit)
+    phrases = [p.strip(" .") for p in re.split(r"[,.;\n]| and ", prefs) if 1 <= len(p.split()) <= 6]
+    return {
+        "creator_niche": niche,
+        "signature_hooks": DEFAULT_NEW_HOOKS,
+        "dominant_tone": "",
+        "avg_pacing": "",
+        "typical_structure": "Hook → Context → Takeaway",
+        "target_audience": f"Viewers interested in {niche}",
+        "recurring_topics": list(dict.fromkeys([niche] + phrases))[:5],
+        "content_style_summary": prefs or (f"New {niche} creator. Upload a few videos and scripts will "
+                                           "start matching your real style."),
+        "visual_style_suggestions": [],
+        "_source": "new_creator",
+        "_analyzed_videos": 0,
+    }
+
+
+@app.post("/onboarding/new-creator")
+def onboarding_new_creator(body: NewCreatorRequest, ws: Workspace = Depends(current_workspace),
+                           user: User = Depends(auth.get_current_user), db: Session = Depends(get_db)):
+    """
+    POST /onboarding/new-creator  { name, handle, niche, contentPreferences }
+
+    For a creator with no videos yet: a starting profile from the form, so
+    research and scripting work at once. An existing profile is archived
+    (restorable), exactly as when videos are uploaded again.
+    """
+    if not body.name.strip() or not body.handle.strip() or not body.niche.strip():
+        raise HTTPException(status_code=422, detail="Name, handle and niche are required.")
+    with _profile_lock:
+        if any(j["status"] in ("queued", "running") and j["ownerId"] == user.id for j in _profile_jobs.values()):
+            raise HTTPException(status_code=409, detail="Your profile is being built from your videos.")
+    handle = "@" + body.handle.strip().lstrip("@")
+    ws.archive_profile(time.strftime("%Y%m%d-%H%M%S"))
+    raw = _new_creator_profile(body)
+    ws.creator.text_profile.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    meta = ws.write_meta(name=body.name.strip(), handle=handle, niche=body.niche.strip(),
+                         contentPreferences=body.contentPreferences.strip(), type="new")
+    return {"profile": _raw_profile_to_frontend(raw, meta=meta, counts=content.status_counts(db, user.id),
+                                                analyzed=0)}
 
 
 # ── Profile extraction from uploaded videos ──────────────────────────────────
@@ -282,6 +379,7 @@ def get_creator_profile(handle: str = "", niche: str = "", ws: Workspace = Depen
 MODULE1_DIR = ROOT / "module1_style_extraction"
 MODULE2_DIR = ROOT / "module2_multimodal_rag"
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
+MAX_CAPTIONS_BYTES = 1_000_000                               # captions.csv with the videos
 MAX_UPLOAD_VIDEOS = int(os.getenv("MAX_UPLOAD_VIDEOS", "10"))  # per upload; env override for experiments
 
 PROFILE_STEPS = [
@@ -379,11 +477,14 @@ def onboarding_upload(files: List[UploadFile] = File(...),
     """
     POST /onboarding/upload  multipart: files[], handle, niche
 
+    files may include one captions.csv (columns: file, caption) with the
+    creator's caption for each video; Module 1 uses it as each video's title.
     Saves the videos as the user's input_videos/ and starts Module 1 +
     Module 2 in the background. Poll /onboarding/status/{job_id}; when done,
     GET /onboarding/profile returns the freshly extracted profile.
     """
     videos = [f for f in files if Path(f.filename or "").suffix.lower() in VIDEO_EXTENSIONS]
+    captions = next((f for f in files if Path(f.filename or "").suffix.lower() == ".csv"), None)
     if not videos:
         raise HTTPException(status_code=400, detail="Upload at least one video "
                             f"({', '.join(sorted(VIDEO_EXTENSIONS))}).")
@@ -400,6 +501,8 @@ def onboarding_upload(files: List[UploadFile] = File(...),
                                  "handle": handle, "niche": niche}
 
     archive = ws.archive_profile(time.strftime("%Y%m%d-%H%M%S"))
+    ws.write_meta(handle=("@" + handle.strip().lstrip("@")) if handle.strip() else "", niche=niche.strip(),
+                  name=user.name, type="experienced")
     input_dir = ws.creator.input_videos
     try:
         input_dir.mkdir(parents=True)
@@ -407,6 +510,10 @@ def onboarding_upload(files: List[UploadFile] = File(...),
             safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(up.filename).name)
             with open(input_dir / f"{i:02d}_{safe}", "wb") as out:
                 shutil.copyfileobj(up.file, out)
+        if captions is not None:   # read by module1_style_extraction/profile_stats.load_captions
+            data = captions.file.read(MAX_CAPTIONS_BYTES + 1)
+            if len(data) <= MAX_CAPTIONS_BYTES:
+                (input_dir / "captions.csv").write_bytes(data)
     except Exception as e:
         ws.restore_profile(archive)
         _update_profile_job(job_id, status="error", error=f"Saving uploads failed: {e}")
@@ -429,13 +536,28 @@ def onboarding_status(job_id: str, user: User = Depends(auth.get_current_user)):
 
 # ── Task 2: Research (real YouTube Shorts data) ───────────────────────────────
 
+TREND_TYPE_LABELS = {"trend": "Trending now", "emerging": "Emerging", "evergreen": "Evergreen",
+                     "topic": "Popular topic"}
+
+
+def _evidence_line(e: dict) -> str:
+    """One evidence video as a readable signal. Views / outlier can be unknown (None)."""
+    parts = [f"\"{(e.get('title') or '')[:70]}\"", f"— {e.get('channel') or 'unknown channel'}"]
+    if e.get("views") is not None:
+        parts.append(f"· {e['views']:,} views")
+    if e.get("outlier") is not None:
+        basis = "their usual" if e.get("channel_median_views") else "subs"
+        parts.append(f"({e['outlier']:.1f}× {basis})")
+    if e.get("url"):
+        parts.append(f"· {e['url']}")
+    return " ".join(parts)
+
+
 def _trend_to_frontend(trend: dict, index: int, niche: str) -> dict:
     """Map a research_agent trend to the topic card shape the frontend renders."""
-    signals = [trend["data_summary"]] + [
-        f"\"{e['title'][:70]}\" — {e['channel']} · {e['views']:,} views "
-        f"({e['outlier']:.1f}× subs) · {e['url']}"
-        for e in trend["evidence"][:3]
-    ]
+    summary = trend.get("data_summary") or trend.get("why_trending") or ""
+    signals = ([summary] if summary else []) + [_evidence_line(e) for e in trend.get("evidence", [])[:3]]
+    trend_type = trend.get("trend_type", "topic")
     return {
         "id": f"t{index + 1}",
         "topic": trend["topic"],
@@ -444,10 +566,42 @@ def _trend_to_frontend(trend: dict, index: int, niche: str) -> dict:
         "trendScore": round(trend["trend_score"] * 100),
         "creatorFit": round(trend["creator_fit"] * 100),
         "signals": signals,
-        "whyThis": trend["suggested_angle"] or trend["why_trending"] or trend["data_summary"],
-        "lowConfidence": trend["low_confidence"],
-        "evidence": trend["evidence"],
+        "whyThis": trend.get("suggested_angle") or trend.get("why_trending") or summary,
+        "lowConfidence": trend.get("low_confidence", True),
+        "evidence": trend.get("evidence", []),
+        "trendType": trend_type,
+        "trendLabel": TREND_TYPE_LABELS.get(trend_type, trend_type.replace("_", " ").title()),
+        "growthRatio": trend.get("growth_ratio"),
+        "videoCount": trend.get("video_count"),
+        "channelCount": trend.get("channel_count"),
+        "platform": trend.get("platform"),
     }
+
+
+def _safe_trends(trends: list[dict]) -> list[dict]:
+    """Guard rails: trends come from real posts; drop the ones a creator mustn't be offered."""
+    from pipeline.safety import blocklist_check
+
+    kept = []
+    for t in trends:
+        text = " ".join(str(t.get(k) or "") for k in ("topic", "why_trending", "suggested_angle", "data_summary"))
+        verdict = blocklist_check(text)
+        if verdict.ok:
+            kept.append(t)
+        else:
+            print(f"[Safety] trend dropped ({verdict.category}): {t.get('topic')!r}")
+    return kept
+
+
+def _research_languages(ws: Workspace) -> list[str] | None:
+    """("en", "ur") when the creator speaks Urdu (Module 1 stored Roman Urdu transcripts), else None."""
+    try:
+        from pipeline.agents.scripting_agent import load_creator_examples
+        if any(e.get("transcript_roman") for e in load_creator_examples(ws.creator)):
+            return ["en", "ur"]
+    except Exception as e:       # research must not fail because ChromaDB could not be read
+        print(f"[research] creator language check skipped: {e}")
+    return None
 
 
 @app.post("/research/trends")
@@ -469,8 +623,9 @@ def research_trends(body: ResearchRequest, ws: Workspace = Depends(current_works
         with open(ws.creator.text_profile, "r", encoding="utf-8") as f:
             creator_profile = json.load(f)
 
+    languages = body.languages or _research_languages(ws)
     try:
-        result = run_research(creator_profile, body.niche)
+        result = run_research(creator_profile, body.niche, languages=languages)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Research failed: {e}")
 
@@ -479,12 +634,25 @@ def research_trends(body: ResearchRequest, ws: Workspace = Depends(current_works
 
     meter.charge(note=body.niche or "")   # only successful research uses a credit
     return {
-        "topics": [_trend_to_frontend(t, i, body.niche) for i, t in enumerate(result["trends"])],
+        "topics": [_trend_to_frontend(t, i, body.niche) for i, t in enumerate(_safe_trends(result["trends"]))],
         "queries": result["queries"],
+        "source": result.get("source"),
+        "languages": languages or None,
     }
 
 
 # ── Script Generation ─────────────────────────────────────────────────────────
+
+def _guard_text(text: str, use_llm: bool = True):
+    """Guard rail layer 1 (pipeline/safety.py): 422 with the reason when the text is refused."""
+    from pipeline.safety import check_text
+
+    verdict = check_text(text, use_llm=use_llm)
+    if not verdict.ok:
+        print(f"[Safety] request blocked ({verdict.source}, {verdict.category}): {verdict.reason}")
+        raise HTTPException(status_code=422, detail=verdict.message)
+    return verdict
+
 
 @app.post("/script/generate")
 def generate_scripts(body: ScriptRequest, ws: Workspace = Depends(current_workspace),
@@ -505,6 +673,7 @@ def generate_scripts(body: ScriptRequest, ws: Workspace = Depends(current_worksp
     """
     from pipeline.agents.scripting_agent import generate_variants, REGEN_THRESHOLD
     from pipeline.local_llm import LocalLLMError
+    from pipeline.safety import SafetyBlocked
 
     if not ws.creator.text_profile.exists():
         raise HTTPException(status_code=400,
@@ -512,8 +681,12 @@ def generate_scripts(body: ScriptRequest, ws: Workspace = Depends(current_worksp
     with open(ws.creator.text_profile, "r", encoding="utf-8") as f:
         creator_profile = json.load(f)
 
+    trend = body.trend or {}
+    _guard_text("\n".join(str(x) for x in (body.topic, trend.get("title"), trend.get("suggested_angle")) if x))
     try:
         results = generate_variants(body.topic, trend=body.trend, profile=creator_profile, paths=ws.creator)
+    except SafetyBlocked as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except LocalLLMError as e:
         raise HTTPException(status_code=503, detail=f"LLM unavailable: {e}")
     except Exception as e:
@@ -681,26 +854,82 @@ def assets_match(body: AssetMatchRequest, ws: Workspace = Depends(current_worksp
     }
 
 
+# The app venv (torch 2.2) can't run LTX-Video / Kokoro; the video venv
+# (torch 2.8, diffusers 0.35) can. With VIDEO_PYTHON set, each render runs the
+# Video Agent as a subprocess in that interpreter (like Module 1 / 2 above);
+# unset, it runs in-process as before.
+VIDEO_PYTHON = os.getenv("VIDEO_PYTHON", "").strip()
+_VIDEO_STEP = re.compile(r"\[VideoAgent\] (\d+)/\d+ (.*)")
+
+
+def _render_subprocess(job_id: str, plan: dict, mode: str, ws: Workspace, library_id: str | None,
+                       scene_assets: dict | None):
+    out_dir = ws.videos_dir / job_id
+    return _video_subprocess(job_id, ws, {
+        "job_id": job_id, "plan": plan, "mode": mode, "out_dir": str(out_dir),
+        "title": plan.get("title", "ViralHook"),
+        "library_dir": str(_library_dir(ws, library_id)) if library_id else None,
+        "scene_assets": scene_assets,
+    })
+
+
+def _video_subprocess(job_id: str, ws: Workspace, payload: dict):
+    """Run one Video Agent job file in the video venv; progress lines update the job."""
+    from pipeline.agents.video_agent import STEPS
+    from pipeline.video.timeline import Timeline
+
+    out_dir = Path(payload["out_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    job_file = out_dir / "job.json"
+    job_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", **ws.subprocess_env()}
+    proc = subprocess.Popen([VIDEO_PYTHON, "-u", "-m", "pipeline.agents.video_agent", "--job", str(job_file)],
+                            cwd=str(ROOT), env=env, text=True, encoding="utf-8", errors="replace",
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    log = []
+    for line in proc.stdout:
+        line = line.rstrip()
+        if not line:
+            continue
+        log = (log + [line])[-40:]
+        m = _VIDEO_STEP.match(line)
+        if m and 1 <= int(m.group(1)) <= len(STEPS):
+            n, rest = int(m.group(1)), m.group(2)
+            label = STEPS[n - 1]
+            detail = rest[len(label):].strip() if rest.startswith(label) else rest
+            _update_job(job_id, step=n, stepLabel=label, detail=detail)
+    if proc.wait() != 0:
+        raise RuntimeError("Video render failed:\n" + "\n".join(log[-8:]))
+    result = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
+    result["timeline"] = Timeline.load(result["timeline_path"])
+    return result
+
+
 def _run_video_job(job_id: str, plan: dict, mode: str, ws: Workspace, library_id: str | None = None,
                    scene_assets: dict | None = None, refund=None):
-    from pipeline.agents.video_agent import generate_video, load_profile
-    from pipeline.video.creator_visual import load_creator_visual
     from pipeline.video.timeline import to_frontend
 
     _update_job(job_id, status="running")
     try:
-        result = generate_video(
-            plan, load_profile(ws.creator), mode=mode, job_id=job_id,
-            out_dir=ws.videos_dir / job_id,
-            title=plan.get("title", "ViralHook"),
-            on_step=lambda n, label, detail: _update_job(job_id, step=n, stepLabel=label, detail=detail),
-            creator=load_creator_visual(ws.creator.qdrant_snapshot),
-            assets=_get_library(ws, library_id) if library_id else None,
-            scene_assets={int(k): v for k, v in scene_assets.items()} if scene_assets is not None else None,
-        )
+        if VIDEO_PYTHON:
+            result = _render_subprocess(job_id, plan, mode, ws, library_id, scene_assets)
+        else:
+            from pipeline.agents.video_agent import generate_video, load_profile
+            from pipeline.video.creator_visual import load_creator_visual
+
+            result = generate_video(
+                plan, load_profile(ws.creator), mode=mode, job_id=job_id,
+                out_dir=ws.videos_dir / job_id,
+                title=plan.get("title", "ViralHook"),
+                on_step=lambda n, label, detail: _update_job(job_id, step=n, stepLabel=label, detail=detail),
+                creator=load_creator_visual(ws.creator.qdrant_snapshot),
+                assets=_get_library(ws, library_id) if library_id else None,
+                scene_assets={int(k): v for k, v in scene_assets.items()} if scene_assets is not None else None,
+            )
         _update_job(job_id, status="done", videoPath=result["video_path"],
                     timeline=to_frontend(result["timeline"]), evaluation=result["evaluation"],
-                    seconds=result["seconds"])
+                    safety=result.get("safety"), seconds=result["seconds"])
     except Exception as e:
         _update_job(job_id, status="error", error=str(e))
         if refund:
@@ -728,6 +957,8 @@ def video_generate(body: VideoRequest, user: User = Depends(auth.get_current_use
 
     if body.assetLibraryId:
         _library_dir(ws, body.assetLibraryId)   # 400/404 now rather than inside the job
+    from pipeline.safety import plan_text
+    _guard_text(plan_text(body.plan))           # the creator may have edited the plan in Production
     job_id = uuid.uuid4().hex[:12]
     with _video_lock:
         _video_jobs[job_id] = {"jobId": job_id, "ownerId": user.id, "status": "queued", "mode": body.mode,
@@ -736,6 +967,122 @@ def video_generate(body: VideoRequest, user: User = Depends(auth.get_current_use
     _video_executor.submit(_run_video_job, job_id, body.plan, body.mode, ws,
                            body.assetLibraryId, body.sceneAssets, meter.refund_later())
     return {"jobId": job_id, "steps": STEPS}
+
+
+def _finished_render(ws: Workspace, job_id: str) -> Path:
+    """The user's own finished render folder (it has a timeline.json)."""
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id or ""):
+        raise HTTPException(status_code=400, detail="Bad video job id.")
+    folder = child_dir(ws.videos_dir, job_id)
+    if folder is None or not (folder / "timeline.json").is_file():
+        raise HTTPException(status_code=404, detail="That video is not finished or no longer exists. Render it again.")
+    return folder
+
+
+def _run_video_edit(job_id: str, source_dir: Path, edit: dict, ws: Workspace):
+    from pipeline.video.timeline import to_frontend
+
+    _update_job(job_id, status="running")
+    try:
+        out_dir = ws.videos_dir / job_id
+        if VIDEO_PYTHON:
+            result = _video_subprocess(job_id, ws, {"job_id": job_id, "edit": edit,
+                                                    "source_dir": str(source_dir), "out_dir": str(out_dir)})
+        else:
+            from pipeline.agents.video_agent import edit_video, load_profile
+            from pipeline.video.creator_visual import load_creator_visual
+
+            result = edit_video(source_dir, edit, load_profile(ws.creator), job_id=job_id, out_dir=out_dir,
+                                creator=load_creator_visual(ws.creator.qdrant_snapshot),
+                                on_step=lambda n, label, detail: _update_job(job_id, step=n, stepLabel=label,
+                                                                             detail=detail))
+        _update_job(job_id, status="done", videoPath=result["video_path"],
+                    timeline=to_frontend(result["timeline"]), evaluation=result["evaluation"],
+                    safety=result.get("safety"), seconds=result["seconds"])
+    except Exception as e:
+        _update_job(job_id, status="error", error=str(e))
+
+
+@app.post("/video/edit")
+def video_edit(body: VideoEditRequest, user: User = Depends(auth.get_current_user),
+               ws: Workspace = Depends(current_workspace)):
+    """
+    POST /video/edit { jobId, scene, kind: "swap"|"text", option?, description?, voiceover?, caption?, visual? }
+
+    Changes one scene of a finished render (swap its visual, or edit its
+    voiceover / caption / visual idea) and renders a new version; the other
+    scenes are reused. Poll /video/status/{newJobId} like a render. Free:
+    edits don't use a render credit.
+    """
+    from pipeline.agents.video_agent import STEPS
+    from pipeline.video.timeline import Timeline
+    from pipeline.video.visual_options import DESCRIBED, OPTION_IDS
+
+    source = _finished_render(ws, body.jobId)
+    scenes = Timeline.load(source / "timeline.json").scenes
+    if not 0 <= body.scene < len(scenes):
+        raise HTTPException(status_code=400, detail=f"Scene {body.scene + 1} is not in this video.")
+    if body.kind == "swap":
+        if body.option not in OPTION_IDS:
+            raise HTTPException(status_code=400, detail="Unknown visual option.")
+        if body.option in DESCRIBED and not (body.description or "").strip():
+            raise HTTPException(status_code=400, detail="Describe the visual you want.")
+        edit = {"scene": body.scene, "kind": "swap", "option": body.option, "description": body.description}
+    elif body.kind == "text":
+        sc = scenes[body.scene]
+        changed = {k: v for k, v in (("voiceover", body.voiceover), ("caption", body.caption),
+                                      ("visual", body.visual))
+                   if v is not None and v.strip() != (getattr(sc, "clip_idea" if k == "visual" else k) or "").strip()}
+        if "voiceover" in changed and not changed["voiceover"].strip():
+            raise HTTPException(status_code=400, detail="The voiceover can't be empty.")
+        if not changed:
+            raise HTTPException(status_code=400, detail="Nothing changed in this scene.")
+        edit = {"scene": body.scene, "kind": "text", **changed}
+    else:
+        raise HTTPException(status_code=400, detail="kind must be 'swap' or 'text'")
+    _guard_text("\n".join(str(v) for k, v in edit.items() if k in ("description", "voiceover", "caption", "visual")
+                          and v))
+
+    job_id = uuid.uuid4().hex[:12]
+    mode = json.loads((source / "timeline.json").read_text(encoding="utf-8"))["style"]["mode"]
+    with _video_lock:
+        _video_jobs[job_id] = {"jobId": job_id, "ownerId": user.id, "status": "queued", "mode": mode,
+                               "step": 0, "stepLabel": "", "detail": "", "steps": STEPS,
+                               "editOf": body.jobId, "scene": body.scene}
+    _video_executor.submit(_run_video_edit, job_id, source, edit, ws)
+    return {"jobId": job_id, "steps": STEPS}
+
+
+@app.post("/video/visual-options")
+def video_visual_options(body: VisualOptionsRequest, ws: Workspace = Depends(current_workspace)):
+    """
+    POST /video/visual-options { jobId, scene, suggest? }
+    → { scene, current, options: [{id, label, hint, available, slow, reason?}], suggestions: [str] }
+    The options are the same for every creator; their hints name the scene's
+    subject. Suggestions are three LLM ideas for this scene ([] if Ollama is down).
+    """
+    from pipeline.agents.video_agent import load_profile
+    from pipeline.video.clip_gen import clip_gen_enabled
+    from pipeline.video.visual_options import build_options, suggest_visuals
+
+    source = _finished_render(ws, body.jobId)
+    data = json.loads((source / "timeline.json").read_text(encoding="utf-8"))
+    scenes = data.get("scenes") or []
+    if not 0 <= body.scene < len(scenes):
+        raise HTTPException(status_code=400, detail=f"Scene {body.scene + 1} is not in this video.")
+    scene, style = scenes[body.scene], data.get("style") or {}
+    # clip generation runs in the video venv; the app venv only knows if it is switched off
+    clips_on = bool(VIDEO_PYTHON) or clip_gen_enabled()
+    if os.getenv("VIDEO_CLIP_GEN", "auto").strip().lower() in ("off", "none", "0", "false"):
+        clips_on = False
+    niche = load_profile(ws.creator).get("creator_niche", "")
+    return {
+        "scene": body.scene,
+        "current": scene.get("clip_idea", ""),
+        "options": build_options(scene, style, style.get("mode", "personalised"), clips_on=clips_on),
+        "suggestions": suggest_visuals(scene, data.get("title", ""), niche, style.get("visual_look"))
+        if body.suggest else [],
+    }
 
 
 @app.get("/video/status/{job_id}")

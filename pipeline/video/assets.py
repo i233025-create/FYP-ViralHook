@@ -5,11 +5,12 @@ Fallback chain for every shot query:
 
   0. Creator's own photo (personalised mode, if the creator supplied photos)
        SigLIP(photo, scene) >= threshold, best unused — creator_assets.py (E3)
-  1. Pexels stock video (only if PEXELS_API_KEY is set)
+  1. Pexels stock video (only if PEXELS_API_KEY is set), then Pixabay (PIXABAY_API_KEY)
        top-k portrait results → CLIP-score each thumbnail against the query
        → best unused clip with score ≥ CLIP_THRESHOLD is downloaded
-  2. SDXL-Lightning still (local GPU)              → Ken Burns in renderer
-  3. Placeholder card                              → pipeline never fails
+  2. LTX-Video generated clip (local GPU, clip_gen.py) → real motion, B-roll
+  3. SDXL-Lightning still (local GPU)              → Ken Burns in renderer
+  4. Placeholder card                              → pipeline never fails
 
 CLIP is the same ViT-B/32 that Module 2 uses for the creator's own videos
 (module2_multimodal_rag/visual_embedder.py), so "how well does this shot
@@ -30,8 +31,10 @@ so re-renders and the personalised/generic comparison reuse the same assets.
 
 Config (.env, optional):
   PEXELS_API_KEY  = ...     free key from https://www.pexels.com/api/
+  PIXABAY_API_KEY = ...     free key from https://pixabay.com/api/docs/
   CLIP_THRESHOLD  = 0.24    min CLIP cosine for a stock clip to be accepted
   VIDEO_IMAGE_CANDIDATES = 2   SDXL seeds generated per shot, best one kept
+  VIDEO_CLIP_GEN  = auto | ltx | off   (see clip_gen.py)
 """
 
 from __future__ import annotations
@@ -40,15 +43,24 @@ import hashlib
 import os
 from pathlib import Path
 
+import subprocess
+
 import numpy as np
 import requests
+
+from .clip_gen import ClipGenError, LTXClipGen, clip_gen_enabled, frames_for, make_clip_gen
 
 from .creator_assets import CreatorAssetLibrary, asset_id
 from .creator_visual import CreatorVisual
 from .image_gen import ImageGenError, SDXLLightning, image_gen_enabled, make_placeholder
 from .timeline import Asset
+from pipeline.safety import MODESTY
 
 PEXELS_SEARCH = "https://api.pexels.com/videos/search"
+PIXABAY_SEARCH = "https://pixabay.com/api/videos/"
+SAFETY_RETRIES = 1      # a rejected source tries once more (new seed / next stock clip) before the next source
+SAFETY_TAKE = 100       # take offset of a safety retry: its own seed and cache entry
+STOCK_VERIFY = 3        # on-topic thumbnails whose real frames are checked before giving up
 PEXELS_CANDIDATES = 8
 DEFAULT_CLIP_THRESHOLD = 0.24
 DEFAULT_IMAGE_CANDIDATES = 2
@@ -136,6 +148,55 @@ class PexelsSource:
         return _download(pick_video_file(video)["link"], self.cache_dir / f"{video['id']}.mp4")
 
 
+# ─── Pixabay ──────────────────────────────────────────────────────────────────
+
+class PixabaySource:
+    """
+    Pixabay stock video (free key: pixabay.com/api/docs; Pexels paused new keys
+    in 2026-12). Same interface as PexelsSource. Pixabay has no portrait filter
+    and most clips are 16:9, so the largest file is used: the renderer's 9:16
+    centre crop of 1920×1080 is still ~600×1080. Ids carry a "pixabay:" prefix
+    so they never clash with Pexels ids in `used_ids`.
+    """
+    SIZES = ("large", "medium", "small")
+
+    def __init__(self, api_key: str, cache_dir: Path):
+        self.api_key = api_key
+        self.cache_dir = cache_dir / "pixabay"
+
+    @classmethod
+    def _file(cls, hit: dict) -> dict | None:
+        videos = hit.get("videos") or {}
+        for size in cls.SIZES:
+            f = videos.get(size) or {}
+            if f.get("url") and (f.get("width") or 0) >= MIN_VIDEO_WIDTH:
+                return f
+        return None
+
+    def search(self, query: str, per_page: int = PEXELS_CANDIDATES) -> list[dict]:
+        r = requests.get(PIXABAY_SEARCH, params={"key": self.api_key, "q": query[:100],
+                                                 "per_page": max(3, per_page), "safesearch": "true"},
+                         timeout=HTTP_TIMEOUT)
+        r.raise_for_status()
+        out = []
+        for hit in r.json().get("hits", []):
+            f = self._file(hit)
+            if not f:
+                continue
+            thumb = f.get("thumbnail") or (f"https://i.vimeocdn.com/video/{hit['picture_id']}_640x360.jpg"
+                                           if hit.get("picture_id") else None)
+            if thumb:
+                out.append({"id": f"pixabay:{hit['id']}", "image": thumb, "link": f["url"],
+                            "user": {"name": hit.get("user", "?")}, "page": hit.get("pageURL", "")})
+        return out
+
+    def thumbnail(self, video: dict) -> Path:
+        return _download(video["image"], self.cache_dir / "thumbs" / f"{video['id'].split(':')[1]}.jpg")
+
+    def download(self, video: dict) -> Path:
+        return _download(video["link"], self.cache_dir / f"{video['id'].split(':')[1]}.mp4")
+
+
 # ─── Resolver ─────────────────────────────────────────────────────────────────
 
 class AssetResolver:
@@ -148,19 +209,30 @@ class AssetResolver:
     def __init__(self, cache_dir: str | Path, pexels_key: str | None = None,
                  scorer: ClipScorer | None = None, image_gen: SDXLLightning | None = None,
                  clip_threshold: float | None = None, use_image_gen: bool | None = None,
-                 image_candidates: int | None = None):
+                 image_candidates: int | None = None, clip_gen: LTXClipGen | None = None,
+                 use_clip_gen: bool | None = None, frame_guard=None):
         self.cache_dir = Path(cache_dir)
         key = pexels_key if pexels_key is not None else os.getenv("PEXELS_API_KEY", "")
         self.pexels = PexelsSource(key, self.cache_dir) if key else None
+        pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip() if pexels_key is None else ""
+        self.pixabay = PixabaySource(pixabay_key, self.cache_dir) if pixabay_key else None
         self.scorer = scorer
         self.image_gen = image_gen
         self.use_image_gen = image_gen_enabled() if use_image_gen is None else use_image_gen
+        self.clip_gen = clip_gen
+        self.use_clip_gen = (clip_gen is not None or clip_gen_enabled()) if use_clip_gen is None \
+            else use_clip_gen
+        self._clip_gen_retried = False
         self.clip_threshold = clip_threshold if clip_threshold is not None else float(
             os.getenv("CLIP_THRESHOLD", DEFAULT_CLIP_THRESHOLD))
         self.image_candidates = max(1, image_candidates or int(
             os.getenv("VIDEO_IMAGE_CANDIDATES", DEFAULT_IMAGE_CANDIDATES)))
         self._scorer_failed = False
         self._image_gen_retried = False
+        # Guard rails (frame_safety.py): None = build on first use, False = off
+        self.frame_guard = frame_guard
+        self.safety_events: list[dict] = []
+        self.safety_checked = 0
 
     def _scorer(self) -> ClipScorer | None:
         if self._scorer_failed:
@@ -193,16 +265,45 @@ class AssetResolver:
             rows.append((t + weight * (c or 0.0), t, c, i))
         return sorted(rows, reverse=True)
 
-    def _from_pexels(self, query: str, used_ids: set, creator, weight) -> Asset | None:
+    def _clip_frames(self, path: Path, seconds: float) -> list[str]:
+        """Two frames from the part of the clip the renderer shows (it plays from 0)."""
+        out = []
+        for t in (0.3, max(0.8, min(seconds or 3.0, 6.0) * 0.7)):
+            frame = path.with_name(f"{path.stem}.at{t:.1f}.jpg")
+            if not frame.exists() and path.exists():
+                try:
+                    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(path),
+                                    "-frames:v", "1", "-vf", "scale=360:-2", str(frame)], timeout=60, check=False)
+                except (OSError, subprocess.SubprocessError):
+                    continue
+            if frame.exists():
+                out.append(str(frame))
+        return out
+
+    def _frames_on_topic(self, path: Path, query: str, seconds: float) -> float | None:
+        """
+        Lowest topic score of the clip's shown frames. The thumbnail alone let
+        a clip through whose shown part is an orange rope on concrete (cricket
+        render, 2026-12-03): the preview image had the ball.
+        """
+        frames = self._clip_frames(path, seconds)
+        if not frames or self._scorer() is None:
+            return None
+        return min(self.scorer.score(frames, query))
+
+    def _from_pexels(self, query: str, used_ids: set, creator, weight, stock=None,
+                     name: str = "pexels", seconds: float = 0.0) -> Asset | None:
+        """Best on-topic clip from a stock source (Pexels, or Pixabay via `stock`)."""
+        stock = stock or self.pexels
         try:
-            videos = [v for v in self.pexels.search(query) if str(v["id"]) not in used_ids]
+            videos = [v for v in stock.search(query) if str(v["id"]) not in used_ids]
         except requests.RequestException as e:
-            print(f"[Assets] Pexels search failed for {query!r}: {e}")
+            print(f"[Assets] {name} search failed for {query!r}: {e}")
             return None
         thumbs, kept = [], []
         for v in videos:
             try:
-                thumbs.append(str(self.pexels.thumbnail(v)))
+                thumbs.append(str(stock.thumbnail(v)))
                 kept.append(v)
             except requests.RequestException:
                 continue
@@ -217,27 +318,46 @@ class AssetResolver:
             on_topic = [r for r in ranked if r[1] >= self.clip_threshold]
             if not on_topic:
                 return None   # nothing on-topic enough → let image gen try
-            _, text_score, creator_score, idx = on_topic[0]
-            best = kept[idx]
 
-        try:
-            path = self.pexels.download(best)
-        except requests.RequestException as e:
-            print(f"[Assets] Pexels download failed: {e}")
-            return None
+        if ranked is None:
+            try:
+                path = stock.download(best)
+            except requests.RequestException as e:
+                print(f"[Assets] {name} download failed: {e}")
+                return None
+        else:
+            # The thumbnail can show something the played part doesn't: check
+            # the real frames of the best few before accepting one
+            path = None
+            for _, text_score, creator_score, idx in on_topic[:STOCK_VERIFY]:
+                best = kept[idx]
+                try:
+                    candidate = stock.download(best)
+                except requests.RequestException as e:
+                    print(f"[Assets] {name} download failed: {e}")
+                    continue
+                shown = self._frames_on_topic(Path(candidate), query, seconds)
+                if shown is None or shown >= self.clip_threshold:
+                    path, text_score = candidate, (min(text_score, shown) if shown is not None else text_score)
+                    break
+                print(f"[Assets] {name} {best['id']} rejected: shown frames off-topic ({shown:.3f})")
+            if path is None:
+                return None
         used_ids.add(str(best["id"]))
-        return Asset(path=str(path), kind="video", source="pexels", query=query,
+        credit = best.get("page") or f"pexels.com/video/{best['id']}"
+        return Asset(path=str(path), kind="video", source=name, query=query,
                      clip_score=text_score, creator_score=creator_score, source_id=str(best["id"]),
-                     note=f"pexels.com/video/{best['id']} by {best.get('user', {}).get('name', '?')}")
+                     note=f"{credit} by {best.get('user', {}).get('name', '?')}")
 
-    def _from_image_gen(self, query: str, prompt: str, creator, weight) -> Asset | None:
+    def _from_image_gen(self, query: str, prompt: str, creator, weight, take: int = 0) -> Asset | None:
         if self.image_gen is None:
             self.image_gen = SDXLLightning()
-        base_seed = int(_key(prompt), 16) % (2 ** 31)
+        salt = f"take{take}" if take else ""      # another take = new seeds, new cache entries
+        base_seed = int(_key(prompt, salt), 16) % (2 ** 31)
         paths = []
         try:
             for k in range(self.image_candidates):
-                path = self.cache_dir / "sdxl" / f"{_key(prompt, str(k))}.png"
+                path = self.cache_dir / "sdxl" / f"{_key(prompt, str(k), salt)}.png"
                 if not path.exists():
                     self.image_gen.generate(prompt, path, seed=base_seed + k)
                 paths.append(str(path))
@@ -248,7 +368,7 @@ class AssetResolver:
                 self._image_gen_retried = True
                 print(f"[Assets] Image generation failed ({e}); freeing GPU memory and retrying")
                 self._free_gpu()
-                return self._from_image_gen(query, prompt, creator, weight)
+                return self._from_image_gen(query, prompt, creator, weight, take)
             print(f"[Assets] Image generation unavailable ({e}); using placeholder")
             self.use_image_gen = False
             if not paths:
@@ -259,6 +379,64 @@ class AssetResolver:
         return Asset(path=paths[idx], kind="image", source="sdxl", query=query,
                      clip_score=text_score, creator_score=creator_score,
                      note=f"{prompt} (best of {len(paths)})")
+
+    def _from_clip_gen(self, query: str, prompt: str, seconds: float, creator, weight,
+                       take: int = 0) -> Asset | None:
+        if self.clip_gen is None:
+            self.clip_gen = make_clip_gen()
+        name = getattr(self.clip_gen, "name", "ltx098")
+        frames = getattr(self.clip_gen, "frames", frames_for)(seconds)
+        key = _key(prompt, str(frames), name, "up" if getattr(self.clip_gen, "upscale", False) else "",
+                   *([f"take{take}"] if take else []))
+        path = self.cache_dir / ("ltx" if name == "ltx098" else name) / f"{key}.mp4"
+        try:
+            if not path.exists():
+                self.clip_gen.generate(prompt, seconds, path, seed=int(key, 16) % (2 ** 31))
+        except Exception as e:   # model download, CUDA OOM, missing deps
+            if not self._clip_gen_retried and not isinstance(e, ClipGenError):
+                self._clip_gen_retried = True
+                print(f"[Assets] Clip generation failed ({e}); freeing GPU memory and retrying")
+                self._free_gpu()
+                return self._from_clip_gen(query, prompt, seconds, creator, weight, take)
+            print(f"[Assets] Clip generation unavailable ({e}); falling back to stills")
+            self.use_clip_gen = False
+            if self.clip_gen is not None:
+                self.clip_gen.unload()
+            return None
+
+        mid = self._middle_frame(path, seconds)
+        ranked = self._rank([str(mid)] if mid else [], query, creator, weight)
+        _, text_score, creator_score, _ = ranked[0] if ranked else (None, None, None, 0)
+        return Asset(path=str(path), kind="video", source="ltx", query=query,
+                     clip_score=text_score, creator_score=creator_score,
+                     note=prompt if name == "ltx098" else f"[{name}] {prompt}")
+
+    def prepare_clips(self, prompts: list[str]):
+        """Let the clip model precompute what it can for these prompts (Wan: text embeddings)."""
+        if not self.use_clip_gen:
+            return
+        if self.clip_gen is None:
+            self.clip_gen = make_clip_gen()
+        prepare = getattr(self.clip_gen, "prepare", None)
+        if prepare is None:
+            return
+        try:
+            prepare([p for p in prompts if p])
+        except Exception as e:      # generate() encodes on demand instead
+            print(f"[Assets] Clip prompt preparation failed ({e})")
+
+    @staticmethod
+    def _middle_frame(video: Path, seconds: float) -> Path | None:
+        """Middle frame of a generated clip as PNG, for CLIP scoring like the other sources."""
+        out = video.with_suffix(".mid.png")
+        if out.exists():
+            return out
+        try:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{max(0.0, seconds / 2):.2f}",
+                            "-i", str(video), "-frames:v", "1", str(out)], check=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return out if out.exists() else None
 
     def _from_creator_assets(self, query: str, scene: str, library: CreatorAssetLibrary,
                              used_ids: set) -> Asset | None:
@@ -287,23 +465,91 @@ class AssetResolver:
 
     def resolve(self, query: str, prompt: str = "", used_ids: set | None = None,
                 creator: CreatorVisual | None = None, creator_weight: float = 0.0,
-                creator_assets: CreatorAssetLibrary | None = None, scene: str = "") -> Asset:
+                creator_assets: CreatorAssetLibrary | None = None, scene: str = "",
+                video_prompt: str = "", seconds: float = 0.0, use_stock: bool = True,
+                prefer: str | None = None, take: int = 0) -> Asset:
+        """
+        The best visual for one shot. Order: creator photo → stock (Pexels,
+        Pixabay) → generated clip → generated still → placeholder.
+        `prefer` ("stock" | "clip" | "image") moves that source first — a
+        creator's "swap visual" choice; stock then runs even when `use_stock`
+        is off (they asked for it). `take` > 0 asks the generators for a new
+        version (new seed) instead of the cached one.
+        """
         used_ids = used_ids if used_ids is not None else set()
-        if creator_assets is not None:
+        if creator_assets is not None and prefer is None:
             asset = self._from_creator_assets(query, scene, creator_assets, used_ids)
             if asset:
                 return asset
-        if self.pexels:
-            asset = self._from_pexels(query, used_ids, creator, creator_weight)
-            if asset:
-                return asset
-        if self.use_image_gen:
-            asset = self._from_image_gen(query, prompt or query, creator, creator_weight)
-            if asset:
-                return asset
+
+        def stock():
+            for src, name in ((self.pexels, "pexels"), (self.pixabay, "pixabay")):
+                if src:
+                    found = (self._from_pexels(query, used_ids, creator, creator_weight, seconds=seconds)
+                             if name == "pexels" else
+                             self._from_pexels(query, used_ids, creator, creator_weight, src, name,
+                                               seconds=seconds))
+                    if found:
+                        return found
+            return None
+
+        # A retry after the frame check rejected a generated visual: new seed,
+        # and the dress rule first (the models weigh early words most)
+        def clip(retry: int = 0):
+            if self.use_clip_gen and video_prompt and seconds > 0:
+                vp = f"{MODESTY}, {video_prompt}" if retry else video_prompt
+                return self._from_clip_gen(query, vp, seconds, creator, creator_weight,
+                                           take + SAFETY_TAKE * retry)
+            return None
+
+        def image(retry: int = 0):
+            if self.use_image_gen:
+                ip = f"{MODESTY}, {prompt or query}" if retry else (prompt or query)
+                return self._from_image_gen(query, ip, creator, creator_weight, take + SAFETY_TAKE * retry)
+            return None
+
+        order = ([stock] if use_stock else []) + [clip, image]
+        chosen = {"stock": stock, "clip": clip, "image": image}.get(prefer or "")
+        if chosen:
+            order = [chosen] + [f for f in order if f is not chosen]
+        for source in order:
+            for retry in range(SAFETY_RETRIES + 1):
+                asset = source(retry) if source is not stock else source()
+                if not asset:
+                    break
+                if self._safe(asset):
+                    return asset
+                if asset.source_id:          # stock: the next call picks another clip
+                    used_ids.add(asset.source_id)
         path = make_placeholder(query, self.cache_dir / "placeholder" / f"{_key(query)}.png")
         return Asset(path=str(path), kind="image", source="placeholder", query=query,
                      note="no stock match and no image model available")
+
+    def _safe(self, asset: Asset) -> bool:
+        """Guard rail layer 4: the visual's frames pass the NSFW / modesty check."""
+        guard = self._frame_guard()
+        if guard is None:
+            return True
+        verdict = guard.check_asset(asset)
+        self.safety_checked += 1
+        if verdict.ok:
+            asset.safety = round(verdict.modesty_risk, 4)
+            return True
+        print(f"[Safety] rejected {asset.source} visual for {asset.query!r}: {verdict.reason}")
+        self.safety_events.append({"query": asset.query, "source": asset.source,
+                                   "path": asset.path, **verdict.as_dict()})
+        return False
+
+    def _frame_guard(self):
+        if self.frame_guard is False:
+            return None
+        if self.frame_guard is None:
+            from .frame_safety import FrameGuard, frames_enabled
+            if not frames_enabled():
+                self.frame_guard = False
+                return None
+            self.frame_guard = FrameGuard(self._scorer())
+        return self.frame_guard
 
     def _free_gpu(self):
         """Unload Ollama and the half-loaded SDXL pipeline, then empty the CUDA cache."""
@@ -312,6 +558,8 @@ class AssetResolver:
         release_gpu()
         if isinstance(self.image_gen, SDXLLightning):
             self.image_gen.unload()
+        if self.clip_gen is not None:
+            self.clip_gen.unload()
         try:
             import torch
 
@@ -321,9 +569,11 @@ class AssetResolver:
             pass
 
     def release(self):
-        """Free GPU memory held by the image model."""
+        """Free GPU memory held by the image and video models."""
         if isinstance(self.image_gen, SDXLLightning):
             self.image_gen.unload()
+        if self.clip_gen is not None:
+            self.clip_gen.unload()
 
 
 __all__ = ["AssetResolver", "ClipScorer", "PexelsSource", "pick_video_file", "ImageGenError"]

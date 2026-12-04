@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Plus, Film, ArrowRight, Play } from 'lucide-react'
+import { Plus, Film, ArrowRight, Play, Upload, Fingerprint } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { getContentHistory } from '../../services/api'
 import { Btn, Badge, Card, Page, SectionTitle, EmptyState, StepChip, Tile } from '../../components/ui'
@@ -10,10 +10,11 @@ const STATUS_TONE = { Published: 'ok', Scheduled: 'info', Draft: 'muted', Proces
 export default function DashboardScreen() {
   const { creatorProfile, user, navigate } = useApp()
   const [history, setHistory] = useState([])
+  const [counts, setCounts] = useState(null)   // live library counts (the profile's are from sign-in)
   const [showSummary, setShowSummary] = useState(false)
 
   useEffect(() => {
-    getContentHistory().then(({ history: h }) => setHistory(h)).catch(() => setHistory([]))
+    getContentHistory().then(({ history: h, counts: c }) => { setHistory(h); setCounts(c || null) }).catch(() => setHistory([]))
   }, [])
 
   if (!creatorProfile) return null
@@ -23,9 +24,9 @@ export default function DashboardScreen() {
   const audio = raw.audio_analysis
 
   const stats = [
-    { label: 'Published', value: creatorProfile.published },
-    { label: 'Scheduled', value: creatorProfile.scheduled },
-    { label: 'Drafts', value: creatorProfile.drafts },
+    { label: 'Published', value: counts ? counts.Published : creatorProfile.published },
+    { label: 'Scheduled', value: counts ? counts.Scheduled : creatorProfile.scheduled },
+    { label: 'Drafts', value: counts ? counts.Draft : creatorProfile.drafts },
     { label: 'Videos analysed', value: creatorProfile.analyzedVideos, hl: true },
   ]
 
@@ -95,6 +96,11 @@ export default function DashboardScreen() {
               </button>
             </p>
           )}
+
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t-2 border-dashed border-vh-night pt-5">
+            <Btn icon={Fingerprint} onClick={() => navigate('style-profile')}>View full profile</Btn>
+            <Btn variant="secondary" icon={Upload} onClick={() => navigate('style-update')}>Update my style</Btn>
+          </div>
         </Card>
 
         {/* Recent content */}
@@ -122,12 +128,36 @@ export default function DashboardScreen() {
   )
 }
 
-/** One video in a list: black thumbnail with a mustard play mark, title, meta, status. */
+/**
+ * Open a saved Draft where it was left: its production plan goes back into the
+ * workflow (with contentId, so later steps update the same library item) and
+ * the Production screen opens. State from any other video is cleared first.
+ */
+function useResumeDraft() {
+  const { setSelectedTopic, setSelectedVariant, setProductionPlan, setExportXML, setVideoTimeline,
+    setVideoResult, setPublishStatus, navigate } = useApp()
+  return (item) => {
+    setSelectedTopic({ topic: item.topic || item.title, niche: item.niche })
+    setSelectedVariant(null)
+    setExportXML(null)
+    setVideoTimeline(null)
+    setVideoResult(null)
+    setPublishStatus(null)
+    setProductionPlan({ ...item.plan, title: item.plan.title || item.title, contentId: item.id })
+    navigate('production')
+  }
+}
+
+/** One video in a list: black thumbnail with a mustard play mark, title, meta, status. Drafts open on click. */
 export function ContentRow({ item }) {
+  const resume = useResumeDraft()
   const draft = item.status === 'Draft'
+  const canResume = draft && (item.plan?.scenes || []).length > 0
   const views = item.views && item.views !== '-' && item.views !== '—' ? item.views : null
+  const Row = canResume ? 'button' : 'div'
   return (
-    <div className={`flex items-center gap-4 rounded-xl border-2 bg-white px-4 py-4 sm:px-5 ${draft ? 'border-dashed border-vh-night' : 'border-vh-night'}`}>
+    <Row {...(canResume ? { type: 'button', onClick: () => resume(item), title: 'Continue this draft' } : {})}
+      className={`flex w-full items-center gap-4 rounded-xl border-2 bg-white px-4 py-4 text-left sm:px-5 ${draft ? 'border-dashed border-vh-night' : 'border-vh-night'} ${canResume ? 'cursor-pointer transition hover:bg-vh-cream focus:outline-none focus-visible:ring-4 focus-visible:ring-vh-accent/40' : ''}`}>
       {draft
         ? <span className="h-16 w-14 shrink-0 rounded-md border-2 border-dashed border-vh-night" />
         : (
@@ -136,10 +166,10 @@ export function ContentRow({ item }) {
           </span>
         )}
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[17px] font-bold">{item.title}</p>
-        <p className="mt-1 truncate font-mono text-[13px]">{[item.date, item.niche, views && `${views} views`].filter(Boolean).join(' · ')}</p>
+        <span className="block truncate text-[17px] font-bold">{item.title}</span>
+        <span className="mt-1 block truncate font-mono text-[13px]">{[item.date, item.niche, views && `${views} views`].filter(Boolean).join(' · ')}</span>
       </div>
       <Badge color={STATUS_TONE[item.status] || 'muted'} size="md">{item.status}</Badge>
-    </div>
+    </Row>
   )
 }

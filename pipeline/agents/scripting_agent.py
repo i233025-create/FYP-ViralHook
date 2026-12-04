@@ -71,6 +71,7 @@ from pipeline.local_llm import LocalLLMError, chat_json  # noqa: E402
 from pipeline.embeddings import embed_for_retrieval  # noqa: E402
 from pipeline.creator_paths import CreatorPaths  # noqa: E402
 from pipeline import urdu_style  # noqa: E402
+from pipeline import safety  # noqa: E402
 
 # ─── Configuration ─────────────────────────────────────────────────────────────
 CHROMA_PERSIST_DIR = ROOT / "module1_style_extraction" / "chroma_db"
@@ -115,6 +116,11 @@ REGEN_THRESHOLD = 7.0        # full_pipeline rewrites below this overall score
 MIN_METRIC_SCORE = 5.0       # ...or when any single measured metric is below this
 MAX_REGEN_ATTEMPTS = 2
 STYLE_FEEDBACK_BELOW = 0.7   # per-feature closeness that triggers feedback
+# Language gate: a script whose English share is this far from the creator's
+# own (measured from their transcripts) does not pass and loses to any script
+# that matches, whatever its average. Per creator: 8% English for one, 70% for
+# another; creators without a measured mix (English speakers) are not gated.
+LANGUAGE_TOLERANCE = 0.25
 
 METRICS = ("style_match", "timing", "structure", "hook_strength")
 YOU_WORDS = {"you", "your", "you're", "youre", "yours", "yourself", "yourselves",
@@ -340,6 +346,7 @@ def _format_creator_profile(profile: dict) -> str:
         return "No creator profile available."
     fields = [
         ("Niche", profile.get("creator_niche")),
+        ("Usual video format", profile.get("content_format")),
         ("Tone", profile.get("dominant_tone")),
         ("Pacing", profile.get("avg_pacing")),
         ("Typical structure", profile.get("typical_structure")),
@@ -433,7 +440,26 @@ SCENE_SLOTS = [(0, 3, "hook"), (3, 9, "setup"), (9, 16, "main point"),
                (16, 23, "example or proof"), (23, 30, "takeaway")]
 
 
-def _output_spec(wpm: int, opener: str = "") -> str:
+def _language_reminder(card: dict | None) -> str:
+    """The creator's measured language mix, repeated next to the JSON (models follow the end of a prompt best)."""
+    if not card or not card.get("reels"):
+        return ""
+    ratio = card["english_ratio"]
+    return (f"LANGUAGE OF EVERY voiceover AND caption: {urdu_style.mix_label(ratio)}, about {ratio:.0%} "
+            "English words, like this creator — Urdu written in Latin letters (Roman Urdu), never Urdu script.\n")
+
+
+# Guard rails layer 2 (pipeline/safety.py): the writer is told the rules, and
+# every finished script is checked; a flagged one is rewritten once, then dropped.
+SAFETY_RULES = (
+    "Keep it family-friendly for a Pakistani audience: no sexual or suggestive content, no "
+    "romantic innuendo, no gore, no self-harm, drugs or hate. In clip_idea every person is fully "
+    "and modestly dressed (never shirtless, swimwear or underwear), and a prophet or holy figure "
+    "is never shown.\n"
+)
+
+
+def _output_spec(wpm: int, opener: str = "", card: dict | None = None) -> str:
     """JSON skeleton with fixed timecodes and per-scene word targets."""
     scenes = []
     for start, end, role in SCENE_SLOTS:
@@ -452,7 +478,9 @@ def _output_spec(wpm: int, opener: str = "") -> str:
         '{"concept_name": "...", "scenes": [\n' + ",\n".join(scenes) + "\n]}\n"
         f"caption = on-screen text, at most {MAX_CAPTION_WORDS} words. "
         "clip_idea = what the viewer sees. voiceover = the exact spoken words.\n"
-        "Return only the JSON (without the <- notes)."
+        + SAFETY_RULES
+        + _language_reminder(card)
+        + "Return only the JSON (without the <- notes)."
     )
 
 
@@ -478,7 +506,8 @@ def build_prompt(mode: str, topic: str, hook_type: str, structure: str, profile:
     # other modes get the creator's measured words-per-minute.
     if mode == "no_history":
         return prompt + _output_spec(DEFAULT_WPM)
-    return prompt + _output_spec(baseline["wpm"], urdu_style.opener_phrase(baseline.get("urdu_style")))
+    return prompt + _output_spec(baseline["wpm"], urdu_style.opener_phrase(baseline.get("urdu_style")),
+                                 baseline.get("urdu_style"))
 
 
 def _clean_spoken(text: str) -> str:
@@ -774,6 +803,14 @@ def _end_sentence(text: str) -> str:
     return text if not text or text[-1] in ".!?" else text + "."
 
 
+def language_ok(features: dict, baseline: dict) -> bool:
+    """English share within LANGUAGE_TOLERANCE of the creator's own (True when not measured)."""
+    target, got = baseline.get("english_ratio"), features.get("english_ratio")
+    if target is None or got is None:
+        return True
+    return abs(got - target) <= LANGUAGE_TOLERANCE
+
+
 def evaluate_script(script: ScriptOutput, baseline: dict, topic: str,
                     transcripts: list[str] | None = None) -> dict:
     """
@@ -804,6 +841,7 @@ def evaluate_script(script: ScriptOutput, baseline: dict, topic: str,
         "structure": structure,
         "hook_strength": hook_strength,
         "overall": round(statistics.mean(available), 2),
+        "language_ok": language_ok(features, baseline),
         # Copied or repeated content never passes, whatever the overall score
         "original": not (repeated_scenes(script.scenes)
                          or copied_phrases(voiceover, transcripts or [], catchphrases)),
@@ -848,19 +886,40 @@ def run_mode(mode: str, topic: str, context: dict, examples: list[dict], hook_ty
 
         def passes(s: dict) -> bool:
             # a high average must not hide one bad metric (e.g. style 1.8)
-            return s["overall"] >= REGEN_THRESHOLD and weakest(s) >= MIN_METRIC_SCORE and s["original"]
+            return (s["overall"] >= REGEN_THRESHOLD and weakest(s) >= MIN_METRIC_SCORE
+                    and s["original"] and s["language_ok"])
 
-        def rank(s: dict) -> tuple:   # an original script always beats a copied one
-            return s["original"], s["overall"]
+        def rank(s: dict) -> tuple:
+            # an original script always beats a copied one, and a script in the
+            # creator's language mix beats one in the wrong language (a high
+            # average must not pick a 44%-English script for an 8%-English creator)
+            return s["original"], s["language_ok"], s["overall"]
 
         while not passes(scores) and len(history) <= MAX_REGEN_ATTEMPTS and scores["feedback"]:
             reason = ("copied/repeated content" if not scores["original"] else
+                      "wrong language mix" if not scores["language_ok"] else
                       f"overall {scores['overall']}, weakest metric {weakest(scores)}")
             print(f"[ScriptingAgent] {hook_type}: {reason} — rewriting with {len(scores['feedback'])} fixes")
             script, scores = attempt(scores["feedback"], script)
             history.append({"attempt": len(history) + 1, **scores})
             if rank(scores) > rank(best_scores):
                 best_script, best_scores = script, scores
+
+    # Guard rails: the chosen script is checked; one rewrite with the reason, then it is marked unsafe
+    verdict = safety.check_script(best_script)
+    if not verdict.ok:
+        print(f"[ScriptingAgent] {hook_type}: safety check failed ({verdict.category}: {verdict.reason}) — rewriting")
+        fix = [f"Safety: remove {safety.CATEGORIES.get(verdict.category, 'unsafe content')}"
+               + (f" ({verdict.reason})" if verdict.reason else "") + "; keep the topic, make it family-friendly."]
+        try:
+            script, scores = attempt(fix, best_script)
+        except LocalLLMError as e:        # the rewrite failed: the script stays unsafe
+            print(f"[ScriptingAgent] {hook_type}: safety rewrite failed ({e})")
+        else:
+            history.append({"attempt": len(history) + 1, **scores})
+            rewritten = safety.check_script(script)
+            if rewritten.ok:
+                best_script, best_scores, verdict = script, scores, rewritten
 
     print(f"[ScriptingAgent] {mode} / {hook_type}: overall {best_scores['overall']} "
           f"after {len(history)} attempt(s)")
@@ -871,6 +930,7 @@ def run_mode(mode: str, topic: str, context: dict, examples: list[dict], hook_ty
         "evaluator_scores": best_scores,
         "all_scores": history,
         "regen_triggered": len(history) > 1,
+        "safety": verdict.as_dict(),
         "examples_used": len(shots),
         "baseline": {k: v for k, v in baseline.items()
                      if k in ("wpm", "wpm_source", "word_budget", "measured_style", "transcripts",
@@ -904,13 +964,22 @@ def generate_variants(topic: str, trend: dict | None = None, profile: dict | Non
     """
     context = prepare_context(profile, paths)
     examples = retrieve_examples(context["retrieval_pool"], topic)
-    results, errors = [], []
+    results, errors, unsafe = [], [], []
     for i, hook in enumerate(variant_hooks(context["profile"], n), 1):
         try:
-            results.append(run_mode("full_pipeline", topic, context, examples, hook, trend, script_id=i))
+            script, meta = run_mode("full_pipeline", topic, context, examples, hook, trend, script_id=i)
         except LocalLLMError as e:
             print(f"[ScriptingAgent] Variant '{hook}' failed: {e}")
             errors.append(str(e))
+            continue
+        if meta["safety"]["ok"]:
+            results.append((script, meta))
+        else:                      # still unsafe after the safety rewrite: never shown
+            print(f"[ScriptingAgent] Variant '{hook}' dropped by the safety check")
+            unsafe.append(meta["safety"])
+    if not results and unsafe:
+        v = unsafe[0]
+        raise safety.SafetyBlocked(safety.Verdict(False, v["category"], v["reason"], v["source"], v["matched"]))
     if not results:
         raise LocalLLMError(f"All script variants failed: {errors[0] if errors else 'unknown error'}")
     return results

@@ -62,9 +62,13 @@ const item = {
 /** Parent of StaggerItems: they appear one after another when the list comes into view. */
 export function Stagger({ as, gap = 0.06, delay = 0, className, children, ...rest }) {
   const M = tag(as)
+  const ref = useRef(null)
+  // `animate` (not `whileInView`): items that mount after the reveal — a list
+  // filled by a fetch — still animate to "show" instead of staying hidden
+  const inView = useInView(ref, { once: true, amount: 0.05 })
   return (
-    <M className={className} variants={container(gap, delay)} initial="hidden" whileInView="show"
-      viewport={{ once: true, amount: 0.05 }} {...rest}>
+    <M ref={ref} className={className} variants={container(gap, delay)} initial="hidden"
+      animate={inView ? 'show' : 'hidden'} {...rest}>
       {children}
     </M>
   )

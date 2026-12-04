@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Menu, X, Check, Lock, LayoutDashboard, FolderOpen, CalendarClock, Settings, LogOut, CreditCard, Sparkles,
+  Menu, X, Check, Lock, LayoutDashboard, FolderOpen, CalendarClock, Settings, LogOut, CreditCard, Sparkles, Upload, Fingerprint,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import { resendVerification } from '../services/api'
@@ -215,6 +215,10 @@ function NavDrawer({ onClose, steps, app }) {
 
           <p className="eyebrow mb-1.5 mt-5 px-3">Account</p>
           <DrawerItem icon={CreditCard} active={screen === 'billing'} onClick={() => go('billing')}>Plan & billing</DrawerItem>
+          <DrawerItem icon={Fingerprint} active={screen === 'style-profile'} disabled={!creatorProfile}
+            onClick={() => go('style-profile')}>Your style</DrawerItem>
+          <DrawerItem icon={Upload} active={screen === 'style-update'} disabled={!creatorProfile}
+            onClick={() => go('style-update')}>Update my style</DrawerItem>
           <DrawerItem icon={Settings} active={screen === 'settings'} onClick={() => go('settings')}>Settings</DrawerItem>
         </nav>
 

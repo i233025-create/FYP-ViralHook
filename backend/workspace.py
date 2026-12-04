@@ -7,6 +7,7 @@ workspace.py — One folder per user for everything the AI pipeline produces.
     assets/<library_id>/      the creator's uploaded photos (E3)
     videos/<job_id>/          rendered videos
     archive/<stamp>/          the previous profile, kept when onboarding re-runs
+    creator_meta.json         who the creator is: name, handle, niche, new/experienced
 
 No path in a request ever reaches the filesystem unchecked: user ids come
 from the session, library/job ids must be 12 hex characters, and file names
@@ -15,6 +16,7 @@ are reduced to their base name.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from dataclasses import dataclass
@@ -57,6 +59,29 @@ class Workspace:
 
     def has_profile(self) -> bool:
         return self.creator.text_profile.exists()
+
+    # ── Creator details (kept across re-onboarding, unlike the profile) ──────
+
+    @property
+    def meta_path(self) -> Path:
+        return self.root / "creator_meta.json"
+
+    def read_meta(self) -> dict:
+        try:
+            meta = json.loads(self.meta_path.read_text(encoding="utf-8"))
+            return meta if isinstance(meta, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def write_meta(self, **fields) -> dict:
+        """Merge non-empty fields into creator_meta.json and return the result."""
+        meta = self.read_meta()
+        meta.update({k: v for k, v in fields.items() if v not in (None, "")})
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = self.meta_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.meta_path)
+        return meta
 
     def subprocess_env(self) -> dict[str, str]:
         """Environment for Module 1 / 2 subprocesses so they write here."""

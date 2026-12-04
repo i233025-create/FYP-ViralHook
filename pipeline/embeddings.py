@@ -21,6 +21,7 @@ Two lazily-loaded SentenceTransformers (CPU):
 from __future__ import annotations
 
 import os
+import threading
 
 import numpy as np
 
@@ -35,12 +36,21 @@ RETRIEVAL_PASSAGE_PREFIX = "passage: "
 
 _models: dict = {}
 
+# One model load at a time in this process. transformers builds a model on the
+# "meta" device and then fills in the weights, and that switch is global: two
+# server threads loading at once (a script request while research runs) leave
+# one model with empty weights → "Cannot copy out of meta tensor; no data!".
+# Every Hugging Face load reachable from the server takes this lock.
+MODEL_LOAD_LOCK = threading.RLock()
+
 
 def _model(name: str):
     if name not in _models:
-        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
-        from sentence_transformers import SentenceTransformer
-        _models[name] = SentenceTransformer(name, device="cpu")
+        with MODEL_LOAD_LOCK:
+            if name not in _models:   # another thread may have loaded it meanwhile
+                os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+                from sentence_transformers import SentenceTransformer
+                _models[name] = SentenceTransformer(name, device="cpu")
     return _models[name]
 
 

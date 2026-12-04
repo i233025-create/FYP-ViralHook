@@ -6,7 +6,8 @@
 import PREMIERE_XML from './premiereXml.js'
 
 export const NICHES = [
-  'Tech', 'Finance', 'Fitness', 'Beauty', 'Gaming', 'Education', 'Personal Growth',
+  'Food & Cooking', 'Tech', 'Finance', 'Fitness', 'Beauty', 'Gaming', 'Education', 'Science', 'Personal Growth',
+  'Motivation', 'Lifestyle', 'Travel', 'Comedy', 'Sports',
 ]
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
@@ -184,16 +185,6 @@ function sceneColor(segment) {
   }
   return map[segment] || '#4F545C'
 }
-
-// ── Mock visual assets for swap ───────────────────────────────────────────────
-export const MOCK_VISUAL_ASSETS = [
-  { id: 'va1', label: 'Talking Head - Direct', color: '#5865F2' },
-  { id: 'va2', label: 'Screen Recording', color: '#3BA55C' },
-  { id: 'va3', label: 'B-Roll: Coding Interface', color: '#FAA61A' },
-  { id: 'va4', label: 'B-Roll: Data / Stats Graphic', color: '#ED4245' },
-  { id: 'va5', label: 'Text Animation Overlay', color: '#9C84EF' },
-  { id: 'va6', label: 'Split Screen', color: '#00B0F4' },
-]
 
 // ── Instagram / Publishing ────────────────────────────────────────────────────
 export const MOCK_INSTAGRAM_ACCOUNT = {

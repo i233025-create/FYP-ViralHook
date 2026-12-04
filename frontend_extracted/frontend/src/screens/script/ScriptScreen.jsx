@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { RotateCcw, Edit2, AlertTriangle, ArrowRight, ArrowLeft, Check, X, PenLine } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
-import { generateScripts, buildProductionPlan } from '../../services/api'
+import { generateScripts, buildProductionPlan, USE_REAL_BACKEND } from '../../services/api'
 import {
   Btn, Card, Badge, ScoreBar, Page, PageHero, ActionBar, Alert, Modal, Textarea,
   SegmentTag, InfoTip,
@@ -29,7 +29,10 @@ const HOW = {
   overall: 'The average of the scores that could be measured. 70% or more passes.',
 }
 
-const passed = (v) => v.overall != null && v.overall >= PASS
+// languageOk: the script's English share is close to the creator's own (server LANGUAGE_TOLERANCE)
+const passed = (v) => v.overall != null && v.overall >= PASS && v.languageOk !== false
+// best first: a passing variant (right language mix) beats a higher score that fails
+const byBest = (a, b) => (passed(b) - passed(a)) || ((b.overall ?? -1) - (a.overall ?? -1))
 // Hooks sometimes arrive already wrapped in quotes
 const unquote = (t = '') => t.trim().replace(/^["“”']+|["“”']+$/g, '')
 /** Hook in two parts for the two-colour quote: first sentence, then the rest (or two halves). */
@@ -51,6 +54,7 @@ export default function ScriptScreen() {
   const [editTarget, setEditTarget] = useState(null)
   const [editedHook, setEditedHook] = useState('')
   const [buildingPlan, setBuildingPlan] = useState(false)
+  const [planError, setPlanError] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
 
   useEffect(() => { runGeneration() }, [])  // eslint-disable-line react-hooks/exhaustive-deps
@@ -75,7 +79,7 @@ export default function ScriptScreen() {
       })
       setVariants(v)
       // Start on the best-scoring variant; the creator can switch freely
-      setSelected([...v].sort((a, b) => (b.overall ?? -1) - (a.overall ?? -1))[0] || null)
+      setSelected([...v].sort(byBest)[0] || null)
       setPhase(failed ? 'failed' : 'results')
     } catch (err) {
       setVariants([])
@@ -87,11 +91,18 @@ export default function ScriptScreen() {
   const proceed = async () => {
     if (!selected) return
     setBuildingPlan(true)
+    setPlanError('')
     setSelectedVariant(selected)
-    const { plan } = await buildProductionPlan(selected)
-    setProductionPlan(plan)
-    setBuildingPlan(false)
-    navigate('production')
+    try {
+      // Saves the script as a Draft in the library (plan.contentId)
+      const { plan } = await buildProductionPlan(selected, { niche: creatorProfile?.niche || '' })
+      setProductionPlan(plan)
+      navigate('production')
+    } catch (err) {
+      setPlanError(err?.message || 'Could not save this script. Check that the backend is running.')
+    } finally {
+      setBuildingPlan(false)
+    }
   }
 
   const saveHook = () => {
@@ -156,7 +167,8 @@ export default function ScriptScreen() {
             <Btn icon={RotateCcw} onClick={runGeneration}>Regenerate</Btn>
             <Btn variant="secondary" icon={ArrowLeft} onClick={() => navigate('topic-select')}>Change topic</Btn>
             <Btn variant="ghost" icon={Edit2} onClick={() => {
-              const v = MOCK_SCRIPT_VARIANTS(selectedTopic?.topic)
+              // Real mode: keep the generated (below-threshold) variants and edit them by hand
+              const v = USE_REAL_BACKEND && variants.length ? variants : MOCK_SCRIPT_VARIANTS(selectedTopic?.topic)
               setVariants(v); setSelected(v[0]); setPhase('results')
             }}>Edit manually</Btn>
           </div>
@@ -166,7 +178,7 @@ export default function ScriptScreen() {
   }
 
   // ── Results ─────────────────────────────────────────────────────────────────
-  const topPickId = [...variants].sort((a, b) => (b.overall ?? -1) - (a.overall ?? -1))[0]?.id
+  const topPickId = [...variants].sort(byBest)[0]?.id
   const totalDuration = selected?.scenes?.length ? selected.scenes[selected.scenes.length - 1].endTime || '0:30' : '0:30'
   const [hookA, hookB] = splitHook(unquote(selected?.hook || ''))
 
@@ -197,7 +209,8 @@ export default function ScriptScreen() {
               <p className="mt-3 truncate text-[15px] font-bold">{v.hookType}{v.structure ? ` · ${v.structure}` : ''}</p>
               <p className={`mt-1.5 flex items-center gap-1 text-[15px] font-medium ${ok ? '' : 'text-vh-accent2'}`}>
                 {ok ? <Check size={15} strokeWidth={3} /> : <X size={15} strokeWidth={3} />}
-                {ok ? (on ? 'Passed · selected' : 'Passed') : `Below ${PASS}%${on ? ' · selected' : ''}`}
+                {ok ? (on ? 'Passed · selected' : 'Passed')
+                  : `${v.languageOk === false ? 'Language mix off' : `Below ${PASS}%`}${on ? ' · selected' : ''}`}
               </p>
             </StaggerItem>
           )
@@ -274,6 +287,8 @@ export default function ScriptScreen() {
           </Stagger>
         </Card>
       )}
+
+      {planError && <Alert type="error" className="mt-6">{planError}</Alert>}
 
       <ActionBar actions={<>
         <Btn variant="secondary" icon={RotateCcw} onClick={runGeneration}>Regenerate</Btn>

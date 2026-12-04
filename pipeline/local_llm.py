@@ -41,6 +41,9 @@ REQUEST_TIMEOUT = 600  # seconds — a full script on a CPU-only laptop can take
 GROQ_RATE_LIMIT_RETRIES = 3   # 429 retries, waiting as long as Groq asks
 
 
+THINKING_MODELS = {"qwen3", "deepseek-r1"}
+
+
 class LocalLLMError(RuntimeError):
     """Raised when the LLM is unreachable or returns unusable output."""
 
@@ -51,7 +54,13 @@ def _messages(prompt: str, system: str) -> list[dict]:
     return messages
 
 
-def _ollama(prompt: str, system: str, temperature: float, max_tokens: int, model: str | None) -> str:
+def _thinks(model: str) -> bool:
+    """Ollama models with a thinking mode that JSON calls switch off."""
+    return model.split(":")[0].lower() in THINKING_MODELS
+
+
+def _ollama(prompt: str, system: str, temperature: float, max_tokens: int, model: str | None,
+            num_ctx: int | None = None) -> str:
     host = os.getenv("OLLAMA_HOST", DEFAULT_HOST).rstrip("/")
     model = model or os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
     response = requests.post(
@@ -61,7 +70,11 @@ def _ollama(prompt: str, system: str, temperature: float, max_tokens: int, model
             "messages": _messages(prompt, system),
             "format": "json",
             "stream": False,
-            "options": {"temperature": temperature, "num_predict": max_tokens},
+            "options": {"temperature": temperature, "num_predict": max_tokens,
+                        **({"num_ctx": num_ctx} if num_ctx else {})},
+            # Thinking models (qwen3) would spend the token budget reasoning
+            # before the JSON; these calls want the answer only.
+            **({"think": False} if _thinks(model) else {}),
         },
         timeout=REQUEST_TIMEOUT,
     )
@@ -78,7 +91,8 @@ def _seconds_in(text: str) -> float | None:
     return value / 1000 if match.group(2) == "ms" else value
 
 
-def _groq(prompt: str, system: str, temperature: float, max_tokens: int, model: str | None) -> str:
+def _groq(prompt: str, system: str, temperature: float, max_tokens: int, model: str | None,
+          num_ctx: int | None = None) -> str:   # num_ctx: Ollama only
     api_key = os.getenv("GROQ_API_KEY", "")
     if not api_key:
         raise LocalLLMError("LLM_PROVIDER=groq but GROQ_API_KEY is not set")
@@ -108,9 +122,12 @@ def _groq(prompt: str, system: str, temperature: float, max_tokens: int, model: 
 
 
 def chat_json(prompt: str, system: str = "", temperature: float = 0.3,
-              max_tokens: int = 400, model: str | None = None) -> dict:
+              max_tokens: int = 400, model: str | None = None, num_ctx: int | None = None) -> dict:
     """
     Send one prompt in JSON mode and return the parsed object.
+
+    num_ctx: Ollama context window for a long prompt (Ollama's default is a few
+    thousand tokens and it silently cuts longer prompts). Unset = model default.
 
     Raises:
         LocalLLMError: LLM not running, model missing, or invalid JSON.
@@ -118,7 +135,7 @@ def chat_json(prompt: str, system: str = "", temperature: float = 0.3,
     provider = os.getenv("LLM_PROVIDER", "ollama").lower()
     call = _groq if provider == "groq" else _ollama
     try:
-        content = call(prompt, system, temperature, max_tokens, model)
+        content = call(prompt, system, temperature, max_tokens, model, num_ctx)
         result = json.loads(content)
     except LocalLLMError:
         raise
@@ -132,16 +149,25 @@ def chat_json(prompt: str, system: str = "", temperature: float = 0.3,
 
 def release_gpu(model: str | None = None) -> None:
     """
-    Ask Ollama to unload `model` now instead of after its 5-minute keep-alive.
-    The Video Agent calls this before SDXL so both don't share the 10 GB GPU.
+    Ask Ollama to unload models now instead of after their 5-minute keep-alive.
+    The Video Agent calls this before LTX / SDXL so they get the whole GPU.
+    `model` = just that one; None = every model Ollama has loaded (the video
+    prompt writer uses a larger model than OLLAMA_MODEL, and leaving it in
+    VRAM made LTX run out of memory).
     No-op for Groq or when Ollama is not running.
     """
     if os.getenv("LLM_PROVIDER", "ollama").lower() != "ollama":
         return
     host = os.getenv("OLLAMA_HOST", DEFAULT_HOST).rstrip("/")
     try:
-        requests.post(f"{host}/api/generate",
-                      json={"model": model or os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL), "keep_alive": 0},
-                      timeout=30)
-    except requests.RequestException:
+        if model:
+            models = [model]
+        else:
+            loaded = requests.get(f"{host}/api/ps", timeout=10).json().get("models", [])
+            models = [m.get("name") or m.get("model") for m in loaded] or \
+                [os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)]
+        for name in models:
+            if name:
+                requests.post(f"{host}/api/generate", json={"model": name, "keep_alive": 0}, timeout=30)
+    except (requests.RequestException, ValueError):
         pass

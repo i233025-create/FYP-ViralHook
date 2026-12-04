@@ -71,9 +71,12 @@ class SiglipEncoder:
             os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
             from transformers import AutoModel, AutoProcessor
 
+            from pipeline.embeddings import MODEL_LOAD_LOCK
+
             print(f"[CreatorAssets] Loading {self.model_id} (CPU)...")
-            self._processor = AutoProcessor.from_pretrained(self.model_id)
-            self._model = AutoModel.from_pretrained(self.model_id).eval()
+            with MODEL_LOAD_LOCK:   # see pipeline/embeddings.py
+                self._processor = AutoProcessor.from_pretrained(self.model_id)
+                self._model = AutoModel.from_pretrained(self.model_id).eval()
         return self._model
 
     def image_embeddings(self, paths: list[Path]) -> np.ndarray:

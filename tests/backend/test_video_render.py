@@ -208,6 +208,48 @@ class TestAssets:
         second = resolver.resolve("q", used_ids=used)
         assert second.source_id == "1"                # clip 2 already used
 
+    def test_pixabay_search_parses_hits(self, monkeypatch):
+        from pipeline.video import assets as A
+
+        class Resp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"hits": [
+                    {"id": 5, "user": "ann", "pageURL": "https://pixabay.com/videos/x-5/", "picture_id": "",
+                     "videos": {"large": {"url": "L", "width": 1920, "height": 1080, "thumbnail": "T"}}},
+                    {"id": 6, "videos": {"tiny": {"url": "t", "width": 640, "height": 360}}},   # too small
+                ]}
+        monkeypatch.setattr(A.requests, "get", lambda *a, **k: Resp())
+        hits = A.PixabaySource("k", Path("/tmp")).search("cricket ball")
+        assert hits == [{"id": "pixabay:5", "image": "T", "link": "L", "user": {"name": "ann"},
+                         "page": "https://pixabay.com/videos/x-5/"}]
+
+    def test_pixabay_used_when_no_pexels(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("PEXELS_API_KEY", "")
+        monkeypatch.setenv("PIXABAY_API_KEY", "k")
+        resolver = AssetResolver(tmp_path, scorer=FakeScorer({"9": vec(0.4)}), use_image_gen=False,
+                                 use_clip_gen=False)
+        assert resolver.pexels is None and resolver.pixabay is not None
+        hit = {"id": "pixabay:9", "image": "u", "link": "l", "user": {"name": "ann"}, "page": "p"}
+        monkeypatch.setattr(resolver.pixabay, "search", lambda q: [hit])
+        monkeypatch.setattr(resolver.pixabay, "thumbnail", lambda v: tmp_path / "9.jpg")
+        monkeypatch.setattr(resolver.pixabay, "download", lambda v: tmp_path / "9.mp4")
+        asset = resolver.resolve("cricket ball")
+        assert asset.source == "pixabay" and asset.source_id == "pixabay:9" and asset.note == "p by ann"
+
+    def test_stock_clip_rejected_when_shown_frames_off_topic(self, tmp_path, monkeypatch):
+        resolver = self._pexels(tmp_path, monkeypatch, {"1": vec(0.30), "2": vec(0.35)})
+        shown = {"2": 0.05, "1": 0.31}            # clip 2's thumbnail lies; its frames are a rope
+        monkeypatch.setattr(resolver, "_frames_on_topic", lambda path, q, s: shown[Path(path).stem])
+        asset = resolver.resolve("q", seconds=3.0)
+        assert asset.source == "pexels" and asset.source_id == "1" and asset.clip_score == 0.30
+
+    def test_use_stock_false_skips_stock(self, tmp_path, monkeypatch):
+        resolver = self._pexels(tmp_path, monkeypatch, {"2": vec(0.35)})
+        assert resolver.resolve("q", use_stock=False).source == "placeholder"
+
     def test_creator_weight_reorders_on_topic_clips(self, tmp_path, monkeypatch):
         images = {"1": vec(0.30, creator_score=0.9), "2": vec(0.33)}
         resolver = self._pexels(tmp_path, monkeypatch, images)

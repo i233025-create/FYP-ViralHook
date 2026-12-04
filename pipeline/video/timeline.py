@@ -70,12 +70,13 @@ class VoiceClip(BaseModel):
 class Asset(BaseModel):
     path: str
     kind: Literal["video", "image"]
-    source: Literal["creator", "pexels", "sdxl", "placeholder"]
+    source: Literal["creator", "pexels", "pixabay", "ltx", "sdxl", "placeholder"]
     query: str
     clip_score: Optional[float] = None            # CLIP(asset, shot query)
     creator_score: Optional[float] = None         # CLIP(asset) · creator centroid
     asset_score: Optional[float] = None           # SigLIP(creator photo, scene) — E3
     source_id: Optional[str] = None
+    safety: Optional[float] = None                # modesty risk of its frames (frame_safety.py)
     note: str = ""
 
 
@@ -84,8 +85,10 @@ class Shot(BaseModel):
     end: float
     query: str
     image_prompt: str = ""
+    video_prompt: str = ""
     motion: Motion = "none"
     asset: Optional[Asset] = None
+    take: int = 0          # "another take" count from swap-visual edits (new seed per take)
 
     @property
     def duration(self) -> float:

@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { MotionConfig } from 'framer-motion'
 import { AppProvider, useApp } from './context/AppContext'
 import { PageTransition } from './components/motion'
@@ -27,6 +28,9 @@ import LibraryScreen            from './screens/library/LibraryScreen'
 
 function Router() {
   const { screen } = useApp()
+  // A new screen starts at the top (it used to open at the previous screen's
+  // scroll position, with its heading above the fold and never revealed)
+  useEffect(() => { window.scrollTo(0, 0) }, [screen])
 
   const SCREEN_MAP = {
     'boot':                    <BootScreen />,
@@ -44,6 +48,8 @@ function Router() {
     'creator-type':            <CreatorTypeScreen />,
     'onboarding-new':          <NewCreatorScreen />,
     'onboarding-experienced':  <ExperiencedCreatorScreen />,
+    'style-update':            <ExperiencedCreatorScreen mode="update" />,
+    'style-profile':           <ExperiencedCreatorScreen mode="view" />,
     'dashboard':               <DashboardScreen />,
     'ideation':                <IdeationScreen />,
     'topic-select':            <TopicSelectScreen />,

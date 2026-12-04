@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.db import Base
@@ -131,3 +131,31 @@ class CheckoutSession(Base):
     status: Mapped[str] = mapped_column(String(16), default="open")   # open | paid | failed | expired
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class ContentItem(Base):
+    """
+    One video the creator is making: saved as a Draft when they pick a script,
+    then Scheduled or Published from the Publish step. Shown in the Library
+    and counted on the dashboard.
+    """
+    __tablename__ = "content_items"
+    __table_args__ = (Index("ix_content_items_user_created", "user_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(255))
+    topic: Mapped[str] = mapped_column(String(255), default="")
+    niche: Mapped[str] = mapped_column(String(80), default="")
+    status: Mapped[str] = mapped_column(String(16), default="Draft")    # Draft | Scheduled | Published
+    hook_type: Mapped[str] = mapped_column(String(32), default="")
+    overall: Mapped[int | None] = mapped_column(default=None)           # evaluator score 0-100
+    plan: Mapped[dict] = mapped_column(JSON, default=dict)              # production plan {title, scenes[]}
+    caption: Mapped[str] = mapped_column(Text, default="")
+    video_job_id: Mapped[str] = mapped_column(String(32), default="")
+    xml_exported: Mapped[bool] = mapped_column(Boolean, default=False)
+    post_url: Mapped[str] = mapped_column(String(500), default="")
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

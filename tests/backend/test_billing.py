@@ -33,7 +33,7 @@ def stub_agents(monkeypatch):
     import pipeline.agents.research_agent as ra
     import pipeline.agents.scripting_agent as sa
 
-    monkeypatch.setattr(ra, "run_research", lambda profile, niche: {
+    monkeypatch.setattr(ra, "run_research", lambda profile, niche, **kwargs: {
         "trends": [{"topic": "x", "trend_score": 0.5, "creator_fit": 0.5, "data_summary": "", "why_trending": "",
                     "suggested_angle": "", "evidence": [], "low_confidence": False, "signals": []}],
         "queries": [], "error": None})

@@ -83,3 +83,40 @@ def test_ollama_non_object_json_rejected(monkeypatch):
         200, {"message": {"content": "[1, 2]"}}))
     with pytest.raises(llm.LocalLLMError, match="non-object"):
         llm.chat_json("x")
+
+
+def test_thinking_models_answer_without_thinking(monkeypatch):
+    import pipeline.local_llm as llm
+    sent = {}
+
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"message": {"content": '{"ok": 1}'}}
+
+    def fake_post(url, json=None, timeout=None):
+        sent.update(json)
+        return Resp()
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(llm.requests, "post", fake_post)
+    llm.chat_json("x", model="qwen3:14b")
+    assert sent["think"] is False
+    sent.clear()
+    llm.chat_json("x", model="qwen2.5:14b")
+    assert "think" not in sent
+
+
+def test_release_gpu_unloads_every_loaded_model(monkeypatch):
+    import pipeline.local_llm as llm
+
+    posted = []
+
+    class Resp:
+        def json(self):
+            return {"models": [{"name": "qwen2.5:14b"}, {"name": "qwen2.5:3b"}]}
+
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(llm.requests, "get", lambda *a, **k: Resp())
+    monkeypatch.setattr(llm.requests, "post", lambda url, json=None, **k: posted.append(json))
+    llm.release_gpu()
+    assert [p["model"] for p in posted] == ["qwen2.5:14b", "qwen2.5:3b"]
+    assert all(p["keep_alive"] == 0 for p in posted)

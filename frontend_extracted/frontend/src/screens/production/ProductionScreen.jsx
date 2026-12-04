@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Edit2, ArrowRight, ArrowLeft, AlertTriangle, Video, Image as ImageIcon, Check } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
+import { updateContent } from '../../services/api'
 import {
   Btn, Page, PageHero, ActionBar, Modal, Input, Textarea, SegmentTag, SEGMENT_BAR, Stat, Card,
 } from '../../components/ui'
@@ -44,7 +45,10 @@ export default function ProductionScreen() {
 
   const openEdit = (scene) => { setEditScene(scene); setEditForm({ ...scene }) }
   const saveEdit = () => {
-    setProductionPlan((prev) => ({ ...prev, scenes: prev.scenes.map((s) => (s.id === editForm.id ? { ...editForm } : s)) }))
+    const next = { ...productionPlan, scenes: productionPlan.scenes.map((s) => (s.id === editForm.id ? { ...editForm } : s)) }
+    setProductionPlan(next)
+    const { contentId, ...planToSave } = next
+    updateContent(contentId, { plan: planToSave })   // keep the library draft in sync
     setEditScene(null)
   }
   const setF = (k) => (e) => setEditForm((f) => ({ ...f, [k]: e.target.value }))

@@ -2,8 +2,10 @@
 // VIRALHOOK — API SERVICE LAYER
 //
 // Real backend (FastAPI, uvicorn server:app --port 8000) is the default for
-// accounts, onboarding profile, research, scripting, XML export and AI video.
-// New-creator onboarding and publishing stay mocked (no backend yet).
+// everything: accounts, billing, onboarding (new + experienced), research,
+// scripting, XML export, AI video, the content library, captions and
+// scheduling. Instagram itself is not connected (backend/content.py says why),
+// so "publish now" records a post the creator made themselves.
 //
 // The UI calls the API at /api on its own origin (Vite dev proxy, nginx in
 // Docker), so session cookies are first-party. Sessions are httpOnly cookies:
@@ -181,10 +183,16 @@ export async function getCreatorProfile() {
 // ── Creator Onboarding ────────────────────────────────────────────────────────
 
 /**
- * POST /onboarding/new-creator
- * Returns: { profile }
+ * POST /onboarding/new-creator { name, handle, niche, contentPreferences }
+ * Returns: { profile } — a real starting profile, so research and scripts work before any upload.
  */
 export async function createNewCreatorProfile(formData) {
+  if (USE_REAL_BACKEND) {
+    return apiFetch('/onboarding/new-creator', {
+      name: formData.name, handle: formData.handle, niche: formData.niche,
+      contentPreferences: formData.contentPreferences || '',
+    })
+  }
   await delay(800)
   return { profile: MOCK_NEW_CREATOR_PROFILE(formData) }
 }
@@ -301,23 +309,39 @@ export async function generateScripts({ topic, trend = null, creatorProfile, for
 // ── Production Plan ───────────────────────────────────────────────────────────
 
 /**
- * POST /production/plan
- * Converts the selected script variant into a production plan.
- * Since script scenes already come from the real backend (when USE_REAL_BACKEND=true),
- * we just repackage them — no extra backend call needed.
+ * The selected script variant → production plan, saved as a Draft in the
+ * creator's library (POST /content). plan.contentId links later steps
+ * (XML export, video, publish) to that library item.
  */
-export async function buildProductionPlan(scriptVariant) {
-  await delay(400)
+export async function buildProductionPlan(scriptVariant, { niche = '' } = {}) {
   const scenes = scriptVariant?.scenes || []
-  // Derive total duration from last scene endTime
   const lastEnd = scenes.length > 0 ? scenes[scenes.length - 1].endTime : '00:30'
-  return {
-    plan: {
-      id: 'pp_' + Date.now(),
-      title: scriptVariant?.topic || 'ViralHook Production',
-      totalDuration: lastEnd,
-      scenes,
-    }
+  const plan = {
+    id: 'pp_' + Date.now(),
+    title: scriptVariant?.topic || 'ViralHook Production',
+    totalDuration: lastEnd,
+    scenes,
+  }
+  if (!USE_REAL_BACKEND) {
+    await delay(400)
+    return { plan }
+  }
+  const { contentId: _, ...planToSave } = plan
+  const item = await apiFetch('/content', {
+    title: plan.title.slice(0, 255), topic: (scriptVariant?.topic || '').slice(0, 255), niche: niche.slice(0, 80),
+    hookType: scriptVariant?.hookType || '', overall: scriptVariant?.overall ?? null, plan: planToSave,
+  })
+  return { plan: { ...plan, contentId: item.id } }
+}
+
+/** PATCH /content/{id} — record progress on a library item. Best effort: never blocks the workflow. */
+export async function updateContent(contentId, fields) {
+  if (!USE_REAL_BACKEND || !contentId) return null
+  try {
+    return await request(`/content/${contentId}`, { method: 'PATCH', json: fields })
+  } catch (err) {
+    console.warn('Could not update the library item', err)
+    return null
   }
 }
 
@@ -376,20 +400,7 @@ const VIDEO_POLL_MS = 1500
 export async function generateAIVideo({ plan, mode = 'personalised', assetLibraryId = null, sceneAssets = null, onStep }) {
   if (USE_REAL_BACKEND) {
     const { jobId } = await apiFetch('/video/generate', { plan, mode, assetLibraryId, sceneAssets })
-    for (;;) {
-      await delay(VIDEO_POLL_MS)
-      const job = await request(`/video/status/${jobId}`)
-      if (job.step && onStep) onStep({ id: job.step, label: job.stepLabel, detail: job.detail })
-      if (job.status === 'error') throw new Error(job.error || 'Video generation failed')
-      if (job.status === 'done') {
-        return {
-          timeline: MOCK_VIDEO_TIMELINE(job.timeline),   // adds thumbnailBg colours
-          videoUrl: `${API_BASE}${job.videoUrl}`,
-          evaluation: job.evaluation,
-          mode: job.mode,
-        }
-      }
-    }
+    return pollVideoJob(jobId, onStep)
   }
 
   for (const step of VIDEO_STEPS) {
@@ -397,6 +408,66 @@ export async function generateAIVideo({ plan, mode = 'personalised', assetLibrar
     if (onStep) onStep(step)
   }
   return { timeline: MOCK_VIDEO_TIMELINE(plan?.scenes), videoUrl: null, evaluation: null, mode }
+}
+
+/** Poll GET /video/status/{jobId} until the render (or edit) is done. */
+async function pollVideoJob(jobId, onStep) {
+  for (;;) {
+    await delay(VIDEO_POLL_MS)
+    const job = await request(`/video/status/${jobId}`)
+    if (job.step && onStep) onStep({ id: job.step, label: job.stepLabel, detail: job.detail })
+    if (job.status === 'error') throw new Error(job.error || 'Video generation failed')
+    if (job.status === 'done') {
+      return {
+        timeline: MOCK_VIDEO_TIMELINE(job.timeline),   // adds thumbnailBg colours
+        videoUrl: `${API_BASE}${job.videoUrl}`,
+        evaluation: job.evaluation,
+        mode: job.mode,
+        jobId,
+      }
+    }
+  }
+}
+
+// Generic "swap visual" choices (mock mode; the backend fills the hints with the scene's subject)
+const MOCK_VISUAL_OPTIONS = [
+  { id: 'another_take', label: 'Another take', hint: 'A new version of the same shot', available: true },
+  { id: 'close_up', label: 'Close-up', hint: 'Move in on the detail', available: true },
+  { id: 'wide', label: 'Wide shot', hint: 'Show the whole place around it', available: true },
+  { id: 'slow_motion', label: 'Slow motion', hint: 'Same shot, dramatic and slowed down', available: true },
+  { id: 'stock', label: 'Real footage', hint: 'Stock video from Pexels / Pixabay', available: true },
+  { id: 'ai_clip', label: 'AI video clip', hint: 'A generated moving clip', available: true },
+  { id: 'still', label: 'Still image + zoom', hint: 'A generated picture with a slow camera move (fastest)', available: true },
+  { id: 'my_style', label: 'In my style', hint: 'Push your measured look', available: true },
+]
+
+/**
+ * POST /video/visual-options { jobId, scene }
+ * → { current, options: [{ id, label, hint, available, slow, reason? }], suggestions: [string] }
+ */
+export async function getVisualOptions({ jobId, scene }) {
+  if (USE_REAL_BACKEND && jobId) return apiFetch('/video/visual-options', { jobId, scene })
+  await delay(400)
+  return { current: '', options: MOCK_VISUAL_OPTIONS, suggestions: [] }
+}
+
+/**
+ * POST /video/edit → poll like a render. Changes one scene of a finished video:
+ *   swap: { option, description? }            new visual for the scene
+ *   text: { voiceover?, caption?, visual? }   only the fields that changed
+ * The other scenes are reused, so it is much faster than a full render.
+ * Returns the same shape as generateAIVideo (new jobId / videoUrl).
+ */
+export async function editVideo({ jobId, scene, kind, onStep, ...fields }) {
+  if (USE_REAL_BACKEND && jobId) {
+    const { jobId: editId } = await apiFetch('/video/edit', { jobId, scene, kind, ...fields })
+    return pollVideoJob(editId, onStep)
+  }
+  for (const id of kind === 'text' && fields.voiceover ? [2, 4, 6, 7] : [3, 4, 6, 7]) {
+    await delay(500)
+    if (onStep) onStep(VIDEO_STEPS[id - 1])
+  }
+  return null      // mock mode: the screen applies the change locally
 }
 
 // ── Creator photos (experiment E3: SigLIP match → creator review) ─────────────
@@ -436,53 +507,50 @@ export async function matchCreatorPhotos({ libraryId, plan, photos = [] }) {
   }
 }
 
-/**
- * POST /video/regenerate-visual
- * Simulates swapping a visual asset for a scene
- */
-export async function regenerateVisual({ sceneId }) {
-  await delay(1400)
-  return { success: true, sceneId }
-}
-
 // ── Publishing ────────────────────────────────────────────────────────────────
 
-/**
- * GET /publish/account
- */
+/** GET /publish/account → { account: { handle, connected, followers, avatar } } */
 export async function getInstagramAccount() {
+  if (USE_REAL_BACKEND) return request('/publish/account')
   await delay(400)
   return { account: MOCK_INSTAGRAM_ACCOUNT }
 }
 
 /**
- * POST /publish/now
+ * POST /publish/mark-posted { contentId, caption, postUrl } — Instagram is not
+ * connected, so the creator posts the video and this records it as Published.
  */
-export async function publishNow({ caption }) {
+export async function publishNow({ contentId, caption, postUrl = '' }) {
+  if (USE_REAL_BACKEND) {
+    if (!contentId) throw new ApiError('This video is not in your library yet. Go back and pick the script again.', 400)
+    return apiFetch('/publish/mark-posted', { contentId, caption, postUrl })
+  }
   await delay(1800)
   return { success: true, postId: 'post_' + Date.now() }
 }
 
-/**
- * POST /publish/schedule
- */
-export async function schedulePost({ caption, date, time }) {
+/** POST /publish/schedule { contentId, caption, scheduledAt } — date + time are the browser's local time. */
+export async function schedulePost({ contentId, caption, date, time }) {
+  if (USE_REAL_BACKEND) {
+    if (!contentId) throw new ApiError('This video is not in your library yet. Go back and pick the script again.', 400)
+    const when = new Date(`${date}T${time}`)
+    if (Number.isNaN(when.getTime())) throw new ApiError('Pick a valid date and time.', 422)
+    return apiFetch('/publish/schedule', { contentId, caption, scheduledAt: when.toISOString() })
+  }
   await delay(1200)
   return { success: true, scheduledAt: `${date} ${time}` }
 }
 
-/**
- * GET /content/history
- */
+/** GET /content → { history, counts } — the creator's own drafts, scheduled and published videos. */
 export async function getContentHistory() {
+  if (USE_REAL_BACKEND) return request('/content')
   await delay(500)
   return { history: MOCK_CONTENT_HISTORY }
 }
 
-/**
- * GET /captions/generate
- */
-export async function generateCaption({ topic }) {
+/** POST /captions/generate { topic, script, niche } → { caption, source: 'llm' | 'template' } */
+export async function generateCaption({ topic, script = [], niche = '' }) {
+  if (USE_REAL_BACKEND) return apiFetch('/captions/generate', { topic: (topic || '').slice(0, 255), script, niche })
   await delay(600)
   return { caption: MOCK_CAPTION(topic) }
 }

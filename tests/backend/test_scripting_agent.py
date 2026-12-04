@@ -473,3 +473,24 @@ def test_node_returns_variants_and_best_final(monkeypatch, context):
     out = sa.scripting_agent({"research_output": {"topic": "Discipline"}})
     assert len(out["scripting_output"].scripts) == 3
     assert out["scripting_output"].final_script is not None
+
+
+# ─── Language gate: per creator, from their own measured English share ─────────
+
+@pytest.mark.parametrize("creator, script, ok", [
+    (0.08, 0.44, False),   # mostly-Urdu creator, mostly-English script
+    (0.08, 0.20, True),
+    (0.70, 0.10, False),   # mostly-English creator, all-Urdu script
+    (0.70, 0.60, True),
+    (None, 0.95, True),    # English creator: no measured mix, not gated
+])
+def test_language_gate_follows_the_creator(creator, script, ok):
+    from pipeline.agents.scripting_agent import language_ok
+    assert language_ok({"english_ratio": script}, {"english_ratio": creator}) is ok
+
+
+def test_language_reminder_uses_the_creators_mix():
+    from pipeline.agents.scripting_agent import _language_reminder
+    assert "about 8% English" in _language_reminder({"reels": 5, "english_ratio": 0.08})
+    assert "mostly English" in _language_reminder({"reels": 5, "english_ratio": 0.7})
+    assert _language_reminder(None) == "" and _language_reminder({"reels": 0, "english_ratio": 0.1}) == ""

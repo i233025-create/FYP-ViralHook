@@ -197,3 +197,84 @@ def test_successful_render_uses_one_credit(client, sample_production_plan):
     job_id = client.post("/video/generate", json={"plan": sample_production_plan}).json()["jobId"]
     assert _wait(client, job_id)["status"] == "done"
     assert client.get("/billing/me").json()["usage"]["render"]["used"] == 1
+
+
+# ── One-scene edits: swap visual / edit scene ─────────────────────────────────
+
+@pytest.fixture
+def finished(client, monkeypatch, sample_production_plan):
+    """A finished render on disk plus a stubbed edit_video."""
+    import pipeline.agents.video_agent as agent
+    import pipeline.video.visual_options as vo
+
+    job = _wait(client, client.post("/video/generate", json={"plan": sample_production_plan}).json()["jobId"])
+    out_dir = client.calls[-1]["out_dir"]
+    scene = SceneTrack(scene_id=1, segment="HOOK", start=0, end=2, clip_idea="city", caption="HI",
+                       voiceover="hello", voice=VoiceClip(path="v.wav", duration=1.5))
+    Timeline(job_id=job["jobId"], style=GENERIC, scenes=[scene]).save(out_dir / "timeline.json")
+    edits = []
+
+    def fake_edit(source_dir, edit, profile, job_id, out_dir, creator=None, on_step=None):
+        edits.append({"source": source_dir, "edit": edit})
+        on_step(4, "Fetching visual assets", "shot 1/1")
+        video = out_dir / "final.mp4"
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"edited mp4")
+        timeline = Timeline(job_id=job_id, style=GENERIC, scenes=[scene.model_copy(update={"clip_idea": "beach"})])
+        return {"video_path": str(video), "timeline": timeline, "seconds": 1.0, "evaluation": None}
+
+    monkeypatch.setattr(agent, "edit_video", fake_edit)
+    monkeypatch.setattr(vo, "suggest_visuals", lambda *a, **k: ["a beach at sunset with waves"])
+    client.edits = edits
+    return job["jobId"]
+
+
+def test_swap_visual_renders_a_new_version(client, finished):
+    res = client.post("/video/edit", json={"jobId": finished, "scene": 0, "kind": "swap", "option": "close_up"})
+    assert res.status_code == 200
+    job = _wait(client, res.json()["jobId"])
+    assert job["status"] == "done" and job["timeline"][0]["visual"] == "beach"
+    assert client.get(job["videoUrl"]).content == b"edited mp4"
+    assert client.edits[-1]["edit"] == {"scene": 0, "kind": "swap", "option": "close_up", "description": None}
+    assert client.edits[-1]["source"].name == finished
+
+
+def test_edit_validation(client, finished):
+    post = lambda **b: client.post("/video/edit", json={"jobId": finished, "scene": 0, **b})  # noqa: E731
+    assert post(kind="swap", option="teleport").status_code == 400
+    assert post(kind="swap", option="custom", description=" ").status_code == 400
+    assert post(kind="text", voiceover="hello", caption="HI").status_code == 400      # nothing changed
+    assert post(kind="text", voiceover="  ").status_code == 400
+    assert client.post("/video/edit", json={"jobId": finished, "scene": 5, "kind": "swap",
+                                            "option": "still"}).status_code == 400
+    assert client.post("/video/edit", json={"jobId": "0" * 12, "scene": 0, "kind": "swap",
+                                            "option": "still"}).status_code == 404
+    ok = post(kind="text", voiceover="hello there", caption="HI")
+    assert ok.status_code == 200
+    _wait(client, ok.json()["jobId"])
+    assert client.edits[-1]["edit"] == {"scene": 0, "kind": "text", "voiceover": "hello there"}
+
+
+def test_visual_options(client, finished):
+    res = client.post("/video/visual-options", json={"jobId": finished, "scene": 0})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["current"] == "city" and body["suggestions"] == ["a beach at sunset with waves"]
+    assert {"another_take", "close_up", "stock", "still"} <= {o["id"] for o in body["options"]}
+
+
+def test_other_user_cannot_edit(client, finished):
+    other = client.make_user_client("intruder@example.com")
+    assert other.post("/video/edit", json={"jobId": finished, "scene": 0, "kind": "swap",
+                                           "option": "still"}).status_code == 404
+    assert other.post("/video/visual-options", json={"jobId": finished, "scene": 0}).status_code == 404
+
+
+# ── Guard rails on edits ──────────────────────────────────────────────────────
+
+def test_unsafe_edit_text_is_refused(client, finished):
+    res = client.post("/video/edit", json={"jobId": finished, "scene": 0, "kind": "swap", "option": "custom",
+                                           "description": "a shirtless man and a nude woman"})
+    assert res.status_code == 422 and "family-friendly" in res.json()["detail"]
+    res = client.post("/video/edit", json={"jobId": finished, "scene": 0, "kind": "text", "voiceover": "buy cocaine"})
+    assert res.status_code == 422 and client.edits == []

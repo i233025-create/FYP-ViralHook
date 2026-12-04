@@ -32,8 +32,8 @@ export default function NewCreatorScreen() {
       const { profile } = await createNewCreatorProfile(form)
       setCreatorProfile(profile)
       navigate('dashboard')
-    } catch {
-      setError('Something went wrong. Please try again.')
+    } catch (err) {
+      setError(err?.message || 'Something went wrong. Please try again.')
     } finally {
       setLoading(false)
     }

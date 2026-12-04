@@ -32,6 +32,21 @@ clips footage scene video showing shows show cut cuts quick fast slow montage b-
 text caption captions frame frames visual visuals screen talking head close-up closeup medium wide
 """.split())
 
+# Common Roman Urdu / Hindi function words: scripts in Roman Urdu would otherwise
+# turn "main", "hai", "aur" into search terms
+STOPWORDS |= set("""
+hai hain tha thi the main mein mai aur ka ki ke ko se par pe ye yeh woh wo kya kia ap aap apna apni
+apne hum tum mera meri mere tera teri koi kuch bhi nahi nai na ho hota hoti hote raha rahi rahe kar
+karo kro karna jab tab sab har bohat bahut zyada kam liye wala wali wale lene dene
+""".split())
+
+# Words in a request-style title that say nothing about what to film
+TOPIC_FILLER = set("""
+tell me about different types type kinds kind their usage uses use explain explained explaining
+why how what best ways way things thing everything know need facts fact guide tips tip top
+viralhook production
+""".split())
+
 SHOT_VARIATIONS = ["", "close up", "cinematic", "detail", "silhouette", "slow motion"]
 # No "no text": with CFG off, naming text in the prompt makes SDXL draw letters
 IMAGE_STYLE = "photorealistic, cinematic lighting, vertical 9:16 composition, high detail, plain unbranded surfaces"
@@ -95,6 +110,23 @@ def keywords(text: str, limit: int = 5) -> list[str]:
     return out
 
 
+def topic_terms(topic: str, limit: int = 2) -> list[str]:
+    """
+    The subject words of the video's topic ("tell me about different types of
+    balls in cricket" → ["balls", "cricket"]). Scene visuals are often written
+    without them ("Red ball in focus"), and then the video model draws any red
+    ball in any place; adding them keeps every shot on topic.
+    """
+    return [w for w in keywords(topic, 10) if w not in TOPIC_FILLER][:limit]
+
+
+def anchor_query(query: str, terms: list[str]) -> str:
+    """Put the topic words a query lacks in front of it ("red ball" → "cricket red ball")."""
+    have = {w.rstrip("s") for w in re.findall(r"[a-z]+", query.lower())}
+    missing = [t for t in terms if t.rstrip("s") not in have]
+    return " ".join(missing + [query]).strip()
+
+
 def fallback_queries(clip_idea: str, voiceover: str, n: int, people: bool = True) -> list[str]:
     """Keyword queries, one per shot, varied so shots don't repeat."""
     if not people:
@@ -110,7 +142,7 @@ def fallback_queries(clip_idea: str, voiceover: str, n: int, people: bool = True
 
 
 def llm_queries(clip_idea: str, voiceover: str, n: int, niche: str = "",
-                people: bool = True) -> list[str]:
+                people: bool = True, topic: str = "") -> list[str]:
     """Ask the local LLM for `n` short stock-footage queries. Raises on failure."""
     from pipeline.local_llm import chat_json
 
@@ -121,11 +153,13 @@ def llm_queries(clip_idea: str, voiceover: str, n: int, niche: str = "",
     prompt = (
         f"A short vertical video scene needs {n} consecutive B-roll shots.\n"
         f"Niche: {niche or 'general'}\n"
+        + (f"Video topic: {topic}\n" if topic else "") +
         f"Scene visual idea: {clip_idea}\n"
         f"Voiceover during the scene: {voiceover}\n\n"
         f"Write exactly {n} stock-footage search queries, one per shot, in order.\n"
         f"Rules: 2-5 words each; {subjects};\n"
-        "no abstract words, no text/graphics, no camera jargon; shots must differ from each other.\n"
+        "no abstract words, no text/graphics, no camera jargon; shots must differ from each other;\n"
+        "every query must clearly belong to the video topic (name its subject, e.g. the sport).\n"
         'Return JSON: {"queries": ["...", "..."]}'
     )
     result = chat_json(prompt, system="You are a video editor choosing stock footage.",
@@ -140,14 +174,21 @@ def llm_queries(clip_idea: str, voiceover: str, n: int, niche: str = "",
 
 
 def plan_queries(clip_idea: str, voiceover: str, n: int, niche: str = "",
-                 use_llm: bool = True, people: bool = True) -> tuple[list[str], str]:
-    """Return (queries, source) where source is 'llm' or 'keywords'."""
+                 use_llm: bool = True, people: bool = True, topic: str = "") -> tuple[list[str], str]:
+    """
+    Return (queries, source) where source is 'llm' or 'keywords'.
+    With `topic`, every query carries the topic's subject words (topic_terms).
+    """
+    terms = topic_terms(topic)
+    queries, source = None, "keywords"
     if use_llm:
         try:
-            return llm_queries(clip_idea, voiceover, n, niche, people=people), "llm"
+            queries, source = llm_queries(clip_idea, voiceover, n, niche, people=people, topic=topic), "llm"
         except Exception as e:
             print(f"[ShotPlanner] LLM queries unavailable ({e}); using keyword fallback")
-    return fallback_queries(clip_idea, voiceover, n, people=people), "keywords"
+    if queries is None:
+        queries = fallback_queries(clip_idea, voiceover, n, people=people)
+    return [anchor_query(q, terms) for q in queries], source
 
 
 def image_prompt(query: str, clip_idea: str, look: list[str] | None = None,

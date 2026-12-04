@@ -1,19 +1,18 @@
 import { useState, useEffect, useRef } from 'react'
-import { Edit2, RefreshCw, ArrowRight, Play, Images, Clapperboard } from 'lucide-react'
+import { Edit2, RefreshCw, ArrowRight, Play, Images, Clapperboard, Sparkles, Clock, AlertTriangle } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
-import { generateAIVideo, regenerateVisual, photoUrl, VIDEO_STEPS } from '../../services/api'
+import { generateAIVideo, editVideo, getVisualOptions, photoUrl, updateContent, VIDEO_STEPS } from '../../services/api'
 import CreatorPhotosStep from './CreatorPhotosStep'
 import {
   Btn, Card, Badge, Page, PageHero, Modal, Input, Textarea, ActionBar, Stat, Segmented,
-  SegmentTag, SEGMENT_BAR, InfoTip,
+  SegmentTag, SEGMENT_BAR, InfoTip, Spinner, Alert,
 } from '../../components/ui'
 import JobProgress from '../../components/JobProgress'
-import { Stagger, StaggerItem } from '../../components/motion'
-import { MOCK_VISUAL_ASSETS } from '../../data/mockData'
+import { Stagger, StaggerItem, motion, EASE } from '../../components/motion'
 
 const pct = (v) => (v === null || v === undefined ? '—' : `${Math.round(v * 100)}`)
 
-const SOURCE_LABEL = { creator: 'your photo', pexels: 'stock', sdxl: 'generated', placeholder: 'placeholder' }
+const SOURCE_LABEL = { creator: 'your photo', pexels: 'stock', pixabay: 'stock', ltx: 'AI clip', sdxl: 'generated', placeholder: 'placeholder' }
 
 /** How a scene's shots were filled, e.g. "your photo · generated". */
 function sceneSources(scene) {
@@ -40,9 +39,14 @@ export default function VideoGenScreen() {
   const [selected, setSelected] = useState(null)
   const [editModal, setEditModal] = useState(false)
   const [editForm, setEditForm] = useState({})
-  const [updating, setUpdating] = useState(false)
   const [assetModal, setAssetModal] = useState(false)
-  const [regenerating, setRegenerating] = useState(false)
+  // A one-scene edit (swap visual / edit scene) re-rendering on the server:
+  // { sceneId, label, step, detail, startedAt, error }
+  const [editJob, setEditJob] = useState(null)
+  const [visualOptions, setVisualOptions] = useState({ loading: false, data: null, error: null })
+  const [customVisual, setCustomVisual] = useState('')
+  const pendingSeek = useRef(null)
+  const editing = editJob && !editJob.error
   // Creator photos (E3): review = SigLIP suggestions, choices = creator's pick per scene,
   // photoRun = what the last render used (kept for Regenerate / mode switch)
   const [review, setReview] = useState(null)
@@ -71,7 +75,8 @@ export default function VideoGenScreen() {
       })
       setTimeline(result.timeline)
       setVideoTimeline(result.timeline)
-      setVideoResult({ videoUrl: result.videoUrl, evaluation: result.evaluation, mode: result.mode, photoRun: run })
+      setVideoResult({ videoUrl: result.videoUrl, evaluation: result.evaluation, mode: result.mode, photoRun: run, jobId: result.jobId })
+      if (result.jobId) updateContent(productionPlan?.contentId, { videoJobId: result.jobId })
       setPhase('done')
     } catch (e) {
       setError(e.message)
@@ -90,22 +95,80 @@ export default function VideoGenScreen() {
 
   const openEdit = (scene) => { setEditForm({ ...scene }); setEditModal(true) }
 
-  const saveEdit = async () => {
-    setUpdating(true)
-    await new Promise((r) => setTimeout(r, 800))
-    setTimeline((prev) => prev.map((s) => (s.id === editForm.id ? { ...editForm } : s)))
-    if (selected?.id === editForm.id) setSelected({ ...editForm })
-    setUpdating(false)
-    setEditModal(false)
+  /**
+   * Re-render the video with one scene changed (the server reuses every other
+   * scene). Progress shows under that scene; when done the new version plays
+   * from the edited scene.
+   */
+  const runEdit = async (scene, kind, fields, label) => {
+    const index = timeline.findIndex((s) => s.id === scene.id)
+    setEditJob({ sceneId: scene.id, label, step: 0, detail: '', startedAt: Date.now(), error: null })
+    try {
+      const result = await editVideo({
+        jobId: videoResult?.jobId, scene: index, kind, ...fields,
+        onStep: (st) => setEditJob((j) => (j ? { ...j, step: st.id, detail: st.detail || '' } : j)),
+      })
+      if (result) {
+        setTimeline(result.timeline)
+        setVideoTimeline(result.timeline)
+        setVideoResult((v) => ({ ...v, videoUrl: result.videoUrl, evaluation: result.evaluation, jobId: result.jobId }))
+        if (result.jobId) updateContent(productionPlan?.contentId, { videoJobId: result.jobId })
+        const fresh = result.timeline.find((s) => s.id === scene.id) || result.timeline[index]
+        setSelected(fresh || null)
+        pendingSeek.current = fresh?.start ?? null
+      } else {
+        // mock mode (no backend): apply the change to the list only
+        const local = kind === 'swap'
+          ? { visual: fields.description || `${label} — ${scene.visual || ''}`.trim() }
+          : Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined))
+        setTimeline((prev) => prev.map((s) => (s.id === scene.id ? { ...s, ...local } : s)))
+        setSelected((s) => (s && s.id === scene.id ? { ...s, ...local } : s))
+      }
+      setEditJob(null)
+    } catch (e) {
+      setEditJob((j) => ({ ...(j || { sceneId: scene.id, label }), error: e.message }))
+    }
   }
 
-  const swapAsset = async (asset) => {
+  const saveEdit = () => {
+    const scene = timeline.find((s) => s.id === editForm.id)
+    if (!scene) return
+    const changed = {}
+    for (const k of ['voiceover', 'caption', 'visual']) {
+      if ((editForm[k] || '').trim() !== (scene[k] || '').trim()) changed[k] = (editForm[k] || '').trim()
+    }
+    if ('voiceover' in changed && !changed.voiceover) return
+    setEditModal(false)
+    if (Object.keys(changed).length === 0) return
+    const what = Object.keys(changed).map((k) => (k === 'visual' ? 'new visual' : `new ${k}`)).join(', ')
+    runEdit(scene, 'text', changed, `Scene edit (${what})`)
+  }
+
+  const openSwap = async () => {
+    setAssetModal(true)
+    setCustomVisual('')
+    setVisualOptions({ loading: true, data: null, error: null })
+    try {
+      const index = timeline.findIndex((s) => s.id === selected.id)
+      const data = await getVisualOptions({ jobId: videoResult?.jobId, scene: index })
+      setVisualOptions({ loading: false, data, error: null })
+    } catch (e) {
+      setVisualOptions({ loading: false, data: null, error: e.message })
+    }
+  }
+
+  const swapVisual = (option, description) => {
     setAssetModal(false)
-    setRegenerating(true)
-    await regenerateVisual({ sceneId: selected.id })
-    setTimeline((prev) => prev.map((s) => (s.id === selected.id ? { ...s, visual: asset.label } : s)))
-    setSelected((s) => (s ? { ...s, visual: asset.label } : s))
-    setRegenerating(false)
+    const label = description ? `New visual: ${description}` : option.label
+    runEdit(selected, 'swap', { option: option.id, description: description || undefined }, label)
+  }
+
+  const onVideoLoaded = () => {
+    if (pendingSeek.current !== null && videoRef.current) {
+      videoRef.current.currentTime = pendingSeek.current
+      videoRef.current.play().catch(() => {})
+      pendingSeek.current = null
+    }
   }
 
   const creatorPhotoUrl = (name) =>
@@ -160,7 +223,8 @@ export default function VideoGenScreen() {
         <div>
           <div className="relative mx-auto flex aspect-[9/16] w-full max-w-[16rem] items-center justify-center overflow-hidden rounded-2xl bg-vh-night shadow-accent sm:max-w-[19rem] lg:max-w-none">
             {videoResult?.videoUrl ? (
-              <video ref={videoRef} src={videoResult.videoUrl} controls playsInline className="h-full w-full object-contain" />
+              <video ref={videoRef} key={videoResult.videoUrl} src={videoResult.videoUrl} controls playsInline
+                onLoadedMetadata={onVideoLoaded} className="h-full w-full object-contain" />
             ) : selected ? (
               <>
                 <div className={`absolute inset-0 opacity-25 ${SEGMENT_BAR[selected.segment] || 'bg-vh-frame'}`} />
@@ -217,6 +281,9 @@ export default function VideoGenScreen() {
                       </span>
                     )}
                   </button>
+                  {editJob?.sceneId === scene.id && selected?.id !== scene.id && (
+                    <EditProgress job={editJob} onDismiss={() => setEditJob(null)} className="mt-2" />
+                  )}
                 </StaggerItem>
               )
             })}
@@ -231,9 +298,10 @@ export default function VideoGenScreen() {
                   {selected.visual && <p className="mt-1 font-mono text-[13px]">Visual: {selected.visual}</p>}
                 </div>
                 <div className="flex gap-2">
-                  <Btn variant="secondary" size="sm" icon={Edit2} onClick={() => openEdit(selected)}>Edit</Btn>
-                  <Btn variant="secondary" size="sm" icon={RefreshCw} loading={regenerating} onClick={() => setAssetModal(true)}>
-                    {regenerating ? 'Swapping…' : 'Swap visual'}
+                  <Btn variant="secondary" size="sm" icon={Edit2} disabled={!!editing} onClick={() => openEdit(selected)}>Edit</Btn>
+                  <Btn variant="secondary" size="sm" icon={RefreshCw} disabled={!!editing}
+                    loading={editing && editJob.sceneId === selected.id} onClick={openSwap}>
+                    {editing && editJob.sceneId === selected.id ? 'Updating…' : 'Swap visual'}
                   </Btn>
                 </div>
               </div>
@@ -255,7 +323,9 @@ export default function VideoGenScreen() {
                   ))}
                 </ul>
               )}
-              {updating && <p className="mt-3 font-mono text-[13px]">Updating the timeline…</p>}
+              {editJob?.sceneId === selected.id && (
+                <EditProgress job={editJob} onDismiss={() => setEditJob(null)} className="mt-4" />
+              )}
             </Card>
           )}
         </div>
@@ -289,32 +359,139 @@ export default function VideoGenScreen() {
 
       <Modal open={editModal} onClose={() => setEditModal(false)} title="Edit scene">
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <Input label="Start" value={editForm.startTime || ''} onChange={(e) => setEditForm((f) => ({ ...f, startTime: e.target.value }))} />
-            <Input label="End" value={editForm.endTime || ''} onChange={(e) => setEditForm((f) => ({ ...f, endTime: e.target.value }))} />
-          </div>
+          <p className="font-mono text-[13px]">{editForm.startTime}–{editForm.endTime} · timing follows the voiceover</p>
           <Textarea label="Voiceover / subtitle" value={editForm.voiceover || ''} rows={3}
             onChange={(e) => setEditForm((f) => ({ ...f, voiceover: e.target.value }))} />
           <Input label="Caption overlay" value={editForm.caption || ''} onChange={(e) => setEditForm((f) => ({ ...f, caption: e.target.value }))} />
+          <Textarea label="Visual (what the scene shows)" value={editForm.visual || ''} rows={2}
+            hint="Change it to get new shots for this scene."
+            onChange={(e) => setEditForm((f) => ({ ...f, visual: e.target.value }))} />
+          <p className="font-mono text-[12px] leading-relaxed">
+            Saving re-renders the video. A new voiceover gets a new voice and moves the scenes after it;
+            a new visual generates new shots; other scenes are reused.
+          </p>
           <div className="flex justify-end gap-2 pt-1">
             <Btn variant="ghost" onClick={() => setEditModal(false)}>Cancel</Btn>
-            <Btn onClick={saveEdit} loading={updating}>Save scene</Btn>
+            <Btn onClick={saveEdit} disabled={!(editForm.voiceover || '').trim()}>Save & re-render</Btn>
           </div>
         </div>
       </Modal>
 
-      <Modal open={assetModal} onClose={() => setAssetModal(false)} title="Choose a visual">
-        <div className="space-y-2">
-          {MOCK_VISUAL_ASSETS.map((a) => (
-            <button key={a.id} type="button" onClick={() => swapAsset(a)}
-              className="flex w-full items-center gap-3 rounded-xl border-2 border-vh-night bg-white px-4 py-3 text-left text-[15px] font-semibold hover:bg-vh-accent">
-              <span className="h-8 w-8 shrink-0 rounded border-2 border-vh-night" style={{ backgroundColor: a.color }} />
-              {a.label}
+      <Modal open={assetModal} onClose={() => setAssetModal(false)} title="Swap visual" width="max-w-2xl">
+        <SwapVisualPanel state={visualOptions} scene={selected} custom={customVisual} setCustom={setCustomVisual}
+          onPick={swapVisual} />
+      </Modal>
+    </Page>
+  )
+}
+
+/** The choices for one scene: generic re-shoot options, LLM ideas for this scene, or the creator's own words. */
+function SwapVisualPanel({ state, scene, custom, setCustom, onPick }) {
+  if (state.loading) {
+    return <p className="flex items-center gap-2 py-6 font-mono text-[13px]"><Spinner /> Finding options for this scene…</p>
+  }
+  if (state.error) return <Alert type="error">{state.error}</Alert>
+  const { options = [], suggestions = [], current } = state.data || {}
+  return (
+    <div className="space-y-5">
+      {(current || scene?.visual) && <p className="font-mono text-[13px]">Now: {current || scene.visual}</p>}
+
+      <section>
+        <h4 className="mb-2 font-mono text-[12px] font-bold uppercase tracking-[0.08em]">Re-shoot this scene</h4>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {options.map((o) => (
+            <button key={o.id} type="button" disabled={!o.available} onClick={() => onPick(o)}
+              title={o.available ? o.hint : o.reason}
+              className="flex flex-col items-start gap-0.5 rounded-xl border-2 border-vh-night bg-white px-4 py-3 text-left transition hover:bg-vh-accent disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-white">
+              <span className="flex w-full items-center justify-between gap-2 text-[15px] font-semibold">
+                {o.label}
+                {o.slow && <span className="flex items-center gap-1 font-mono text-[11px] font-normal"><Clock size={12} /> ~3 min/shot</span>}
+              </span>
+              <span className="text-[13px] leading-snug">{o.available ? o.hint : o.reason}</span>
             </button>
           ))}
         </div>
-      </Modal>
-    </Page>
+      </section>
+
+      {suggestions.length > 0 && (
+        <section>
+          <h4 className="mb-2 flex items-center gap-1.5 font-mono text-[12px] font-bold uppercase tracking-[0.08em]">
+            <Sparkles size={13} /> Ideas for this scene
+          </h4>
+          <div className="space-y-2">
+            {suggestions.map((idea) => (
+              <button key={idea} type="button" onClick={() => onPick({ id: 'suggestion', label: 'Suggested visual' }, idea)}
+                className="w-full rounded-xl border-2 border-dashed border-vh-night bg-white px-4 py-3 text-left text-[15px] hover:bg-vh-accent">
+                {idea}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section>
+        <Textarea label="Or describe it yourself" rows={2} value={custom} maxLength={400}
+          placeholder="e.g. a glowing stomach seen from inside, bubbles rising"
+          onChange={(e) => setCustom(e.target.value)} />
+        <div className="mt-2 flex justify-end">
+          <Btn size="sm" disabled={!custom.trim()} onClick={() => onPick({ id: 'custom', label: 'Your visual' }, custom.trim())}>
+            Use this visual
+          </Btn>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+/**
+ * Progress of a one-scene edit: what is changing, a bar (steps 1–7, with the
+ * shot count inside a step), the live detail and elapsed time.
+ */
+function EditProgress({ job, onDismiss, className = '' }) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (job.error) return undefined
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [job.error])
+  const total = VIDEO_STEPS.length
+  const m = /shot (\d+)\/(\d+)/.exec(job.detail || '')
+  const within = m ? (Number(m[1]) - 1) / Number(m[2]) : 0
+  const pct = Math.min(99, Math.round(((Math.max(job.step, 1) - 1 + within) / total) * 100))
+  const secs = Math.max(0, Math.round((now - (job.startedAt || now)) / 1000))
+  const elapsed = `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`
+  const label = job.step ? VIDEO_STEPS[job.step - 1]?.label : 'Queued'
+
+  return (
+    <div role="status" aria-live="polite"
+      className={`rounded-xl border-2 px-4 py-3 ${job.error ? 'border-vh-accent2 bg-white' : 'border-vh-night bg-vh-cream'} ${className}`}>
+      <div className="flex items-center justify-between gap-3">
+        <p className="flex min-w-0 items-center gap-2 text-[14px] font-semibold">
+          {job.error ? <AlertTriangle size={15} className="shrink-0 text-vh-accent2" /> : <Spinner size={14} />}
+          <span className="truncate">{job.label}</span>
+        </p>
+        <span className="shrink-0 font-mono text-[12px] tabular">{job.error ? 'failed' : elapsed}</span>
+      </div>
+      {job.error ? (
+        <div className="mt-2 flex items-start justify-between gap-3">
+          <p className="text-[13px] leading-snug">{job.error}</p>
+          <Btn size="sm" variant="ghost" onClick={onDismiss}>Dismiss</Btn>
+        </div>
+      ) : (
+        <>
+          <div className="relative mt-2 h-2.5 overflow-hidden rounded-full border-2 border-vh-night bg-white">
+            <motion.div className="relative h-full overflow-hidden bg-vh-accent" initial={false}
+              animate={{ width: `${pct}%` }} transition={{ duration: 0.6, ease: EASE }}>
+              <span className="absolute inset-y-0 w-1/2 animate-shimmer bg-gradient-to-r from-transparent via-white/60 to-transparent" />
+            </motion.div>
+          </div>
+          <p className="mt-1.5 flex justify-between gap-3 font-mono text-[12px]">
+            <span className="truncate">{job.step ? `${job.step}/${total} · ` : ''}{label}{job.detail ? ` · ${job.detail}` : ''}</span>
+            <span className="tabular">{pct}%</span>
+          </p>
+        </>
+      )}
+    </div>
   )
 }
 
