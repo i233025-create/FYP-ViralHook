@@ -1,0 +1,12 @@
+[Unit]
+Description=ViralHook — Ollama (local LLMs, models in ~/.ollama)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+Environment=OLLAMA_HOST=127.0.0.1:11434
+Restart=on-failure
+RestartSec=5
+
+# No [Install] section on purpose: the PC may only serve the app on the
+# evaluation day, so nothing starts at boot. deploy/start.sh / stop.sh.
