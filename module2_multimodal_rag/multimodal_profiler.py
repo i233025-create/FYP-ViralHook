@@ -18,6 +18,7 @@ Returns a rich per-video profile dict combining all modalities.
 
 from __future__ import annotations
 
+import json
 import sys
 import os
 from pathlib import Path
@@ -48,6 +49,50 @@ from module2_multimodal_rag.audio_analyzer import (
 from module2_multimodal_rag.qdrant_store import store_video_profile
 
 
+_EMBEDDER = None
+
+
+def _text_embedder():
+    """all-MiniLM-L6-v2, loaded once per run (it used to be reloaded for every video)."""
+    global _EMBEDDER
+    if _EMBEDDER is None:
+        from langchain_community.embeddings import HuggingFaceEmbeddings
+        _EMBEDDER = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+    return _EMBEDDER
+
+
+def _transcribe_and_profile(video_path: Path, video_index: int, total_videos: int,
+                            whisper_model_size: str, groq_api_key: str, prefix: str,
+                            verbose: bool) -> tuple[str, dict]:
+    """Fallback when Module 1 has nothing for this video: Whisper + per-video LLM profile."""
+    from module1_style_extraction.transcriber import process_local_video
+    from module1_style_extraction.video_profiler import create_video_profiler_chain, extract_video_profile
+    from module1_style_extraction.profile_stats import load_captions, video_title
+
+    if verbose:
+        print(f"{prefix} [1/5] Transcribing (no Module 1 transcript for this video)...")
+    transcript = process_local_video(
+        video_path=str(video_path),
+        video_index=video_index,
+        total=total_videos,
+        model_size=whisper_model_size,
+        language="en",        # E1: forced English beats auto-detect for Urdu–English speech
+        task="transcribe",
+    )
+    snippet = transcript[:200].replace('\n', ' ')
+    print(f"{prefix} Transcript snippet: \"{snippet}...\"")
+    if verbose:
+        print(f"{prefix} [2/5] Extracting text profile...")
+    text_profile = extract_video_profile(
+        chain=create_video_profiler_chain(groq_api_key),
+        transcript=transcript,
+        video_url=str(video_path),
+        max_retries=2,
+        title=video_title(str(video_path), load_captions(Path(video_path).parent)),
+    )
+    return transcript, text_profile
+
+
 def process_video(
     video_path: str,
     video_index: int,
@@ -55,6 +100,7 @@ def process_video(
     qdrant_client,
     groq_api_key: str,
     whisper_model_size: str = "tiny",
+    module1_video: dict | None = None,
     verbose: bool = True,
 ) -> dict:
     """
@@ -66,7 +112,12 @@ def process_video(
         total_videos:       Total number of videos being processed.
         qdrant_client:      Initialised Qdrant client.
         groq_api_key:       Groq API key for LLM profile extraction.
-        whisper_model_size: Whisper model size ('tiny', 'base', 'small').
+        whisper_model_size: Whisper model size, only used when Module 1 has no
+                            transcript for this video.
+        module1_video:      This video's entry in Module 1's ChromaDB
+                            (vector_store.stored_videos): its transcript and
+                            profile are reused instead of running Whisper and
+                            the LLM a second time.
         verbose:            Print progress.
 
     Returns:
@@ -97,44 +148,24 @@ def process_video(
     }
 
     # ── Branch 1: Transcription + Text Profile (module1) ─────────────────────
-    if verbose:
-        print(f"{prefix} [1/5] Transcribing...")
+    stored = module1_video or {}
     try:
-        from module1_style_extraction.transcriber import process_local_video
-        from module1_style_extraction.video_profiler import (
-            create_video_profiler_chain,
-            extract_video_profile,
-        )
-        from langchain_community.embeddings import HuggingFaceEmbeddings
-
-        transcript = process_local_video(
-            video_path=str(video_path),
-            video_index=video_index,
-            total=total_videos,
-            model_size=whisper_model_size,
-            language="en",        # E1: forced English beats auto-detect for Urdu–English speech
-            task="transcribe",
-        )
+        # A silent video has "" as transcript (Module 1 drops Whisper's silence
+        # hallucinations) but still a profile: reuse it, don't re-transcribe
+        if (stored.get("profile") or {}).get("topic"):
+            # Module 1 already transcribed (large-v3) and profiled this video
+            if verbose:
+                print(f"{prefix} [1/5] Reusing Module 1's transcript + profile (no second Whisper pass)")
+            transcript = stored["transcript"]
+            text_profile = stored["profile"]
+        else:
+            transcript, text_profile = _transcribe_and_profile(
+                video_path, video_index, total_videos, whisper_model_size, groq_api_key, prefix, verbose)
         result["transcript"] = transcript
-
-        # Print transcript snippet for debugging transcription quality
-        snippet = transcript[:200].replace('\n', ' ')
-        print(f"{prefix} Transcript snippet: \"{snippet}...\"")
-
-        if verbose:
-            print(f"{prefix} [2/5] Extracting text profile...")
-
-        chain        = create_video_profiler_chain(groq_api_key)
-        text_profile = extract_video_profile(
-            chain=chain,
-            transcript=transcript,
-            video_url=str(video_path),
-            max_retries=2,
-        )
         result["text_profile"] = text_profile
 
         # Text embedding
-        embedder   = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+        embedder   = _text_embedder()
         profile_str = _profile_to_string(text_profile)
         text_vector = embedder.embed_query(profile_str)
         result["text_vector"] = text_vector
@@ -233,7 +264,7 @@ def process_video(
         "structure":         tp.get("structure", "Unknown"),
         "key_phrases":       tp.get("key_phrases", []),
         "target_audience":   tp.get("target_audience", ""),
-        "transcript_summary": tp.get("summary", ""),
+        "transcript_summary": tp.get("transcript_summary") or tp.get("summary", ""),
         # Shot / visual features
         "shot_count":        sf.get("shot_count", 1),
         "avg_shot_duration": sf.get("avg_shot_duration", 30.0),
@@ -252,6 +283,8 @@ def process_video(
         "energy_label":      interpret_energy(af.get("energy_variance", 0.01)),
         "caption_analysis":  result["caption_analysis"],
         "visual_tone":       result["tone"],
+        # Module 1's visual read: on-screen text + scene descriptions
+        "visual_read":       (tp or {}).get("visual") or {},
     }
 
     result["payload"] = payload
@@ -327,29 +360,31 @@ def build_multimodal_creator_profile(
     mean_energy_var   = _avg(energy_vars)
     mean_pause_den    = _avg(pause_dens)
 
-    # ── Build text-only profile via module1 RAG ────────────────────────────────
-    # Reuse module1's creator_profiler to get the text-based master profile
+    # ── Text profile: Module 1's, built from ALL videos ────────────────────────
+    # Module 1 already wrote creator_profile.json from every video with counted
+    # format / tone / topics. Re-synthesising here (it used to retrieve only the
+    # top-3 profiles) gave a second, worse profile. Only if that file is missing
+    # is it built from Module 1's ChromaDB in the same all-videos way.
     text_master_profile = {}
     try:
-        from module1_style_extraction.vector_store import initialize_vector_store, get_retriever
-        from module1_style_extraction.creator_profiler import (
-            create_creator_profile_chain,
-            build_creator_profile,
-        )
-
-        # Use module1's ChromaDB if it has data
         from pipeline.creator_paths import CreatorPaths
-        chroma_path = str(CreatorPaths.from_env().chroma_db)
-        vector_store = initialize_vector_store(chroma_path, "video_profiles")
-        retriever    = get_retriever(vector_store, k=3)
-        chain        = create_creator_profile_chain(groq_api_key)
-
-        text_master_profile = build_creator_profile(
-            retriever=retriever,
-            chain=chain,
-            query="Analyze the content style, tone, pacing, and hook strategies of this creator.",
-            max_retries=2,
-        )
+        paths = CreatorPaths.from_env()
+        if paths.text_profile.exists():
+            with open(paths.text_profile, encoding="utf-8") as f:
+                text_master_profile = json.load(f)
+        else:
+            from module1_style_extraction.vector_store import initialize_vector_store, stored_videos
+            from module1_style_extraction.creator_profiler import (
+                create_creator_profile_chain,
+                build_creator_profile,
+            )
+            vector_store = initialize_vector_store(str(paths.chroma_db), "video_profiles")
+            text_master_profile = build_creator_profile(
+                chain=create_creator_profile_chain(groq_api_key),
+                profiles=[v["profile"] for v in stored_videos(vector_store)],
+                embed=vector_store.embeddings.embed_documents,
+                max_retries=2,
+            )
     except Exception as e:
         print(f"[MultimodalProfiler] Text master profile failed: {e}")
 

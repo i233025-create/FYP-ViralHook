@@ -27,19 +27,26 @@ def test_chain_sends_filled_prompt_without_chat_prefix(monkeypatch):
         sent["prompt"], sent["kwargs"] = prompt, kwargs
         return dict(PROFILE)
     monkeypatch.setattr(llm_chain, "chat_json", fake)
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("PROFILE_MODEL", "qwen2.5:7b")
 
     result = create_video_profiler_chain().invoke({"transcript": "You'll never be like them.",
-                                                   "video_url": "video.mp4"})
+                                                   "transcript_roman": "(not available)",
+                                                   "title": "Stop comparing", "video_url": "video.mp4",
+                                                   "on_screen_text": "- STOP COMPARING",
+                                                   "scenes": "Frame 1: a man on a cliff"})
     assert result["topic"] == "Stop comparing yourself"
     assert "You'll never be like them." in sent["prompt"] and "video.mp4" in sent["prompt"]
+    assert "Stop comparing" in sent["prompt"] and "Review / Recommendations (" in sent["prompt"]
+    assert "- STOP COMPARING" in sent["prompt"] and "a man on a cliff" in sent["prompt"]
     assert not sent["prompt"].startswith("Human:")
-    assert sent["kwargs"] == {"temperature": 0.3, "max_tokens": 1024}
+    assert sent["kwargs"] == {"temperature": 0.3, "max_tokens": 1024, "model": "qwen2.5:7b"}
 
 
 def test_creator_chain_uses_its_own_settings(monkeypatch):
     seen = {}
     monkeypatch.setattr(llm_chain, "chat_json", lambda prompt, **kw: seen.update(kw) or {"ok": 1})
-    create_creator_profile_chain().invoke({"context": "Video 1: ..."})
+    create_creator_profile_chain().invoke({"context": "Video 1: ...", "stats": "Videos analysed: 1"})
     assert seen == {"temperature": 0.4, "max_tokens": 2048}
 
 

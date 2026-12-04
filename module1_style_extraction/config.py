@@ -20,11 +20,22 @@ GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
 
 # ─── Model Configuration ──────────────────────────────────────────────────────
 
-# Whisper model size. "tiny" is the smallest (~75 MB) and runs on CPU in
-# reasonable time (~30 seconds per short video). For better accuracy,
-# swap to "base" or "small", but expect longer processing times.
-# NOTE: The model will be auto-downloaded from HuggingFace on first run.
-WHISPER_MODEL: str = "tiny"
+# Whisper model size for the main (English) transcript, which the profile,
+# the topic tags and retrieval are built on. "tiny" garbled Pakistani
+# Urdu–English speech ("ASETHI NHAZAR" for a brand name), so the default is now
+# "auto" = large-v3 on a GPU (the same weights the Urdu pass already loads),
+# medium on CPU. WHISPER_MODEL=tiny|base|small|medium|large-v3 overrides it.
+def _whisper_size(name: str) -> str:
+    if name != "auto":
+        return name
+    try:
+        import torch
+        return "large-v3" if torch.cuda.is_available() else "medium"
+    except ImportError:
+        return "medium"
+
+
+WHISPER_MODEL: str = _whisper_size(os.getenv("WHISPER_MODEL", "auto").strip() or "auto")
 
 # Language for Whisper transcription.
 # None = auto-detect
@@ -122,9 +133,10 @@ SAMPLE_VIDEO_URLS: list[str] = [
 
 # ─── Runtime Settings ─────────────────────────────────────────────────────────
 
-# Number of documents to retrieve from ChromaDB during RAG query.
-# Since we only have 3 videos, k=3 fetches all of them — giving the LLM
-# the full picture when synthesising the master creator profile.
+# The master creator profile is built from ALL stored videos, not a top-k
+# retrieval: with RAG_TOP_K = 3 and 10 videos, 7 were never seen and one
+# video's topic became the niche (see creator_profiler.py). RAG_TOP_K is kept
+# only for older scripts that still import it.
 RAG_TOP_K: int = 3
 
 # Delay (seconds) between Groq API calls to respect the free-tier rate limit

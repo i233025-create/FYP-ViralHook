@@ -1,70 +1,76 @@
 """
-creator_profiler.py — Master Creator Profile Synthesis via RAG
-==============================================================
-This is the final, highest-value step of the pipeline: using
-Retrieval-Augmented Generation to synthesise a holistic "creator fingerprint"
-from multiple per-video profiles stored in ChromaDB.
+creator_profiler.py — Master Creator Profile Synthesis
+======================================================
+The final step of Module 1: one "creator fingerprint" from all the per-video
+profiles stored in ChromaDB.
 
-RAG Architecture used here:
-  Query → ChromaDB retrieval → Retrieved docs as context → LLM → JSON
+  all stored video profiles → counts in code (profile_stats.py) → LLM → JSON
 
-Why RAG instead of just passing all profiles directly to the LLM?
-  In our 3-video POC the difference is minimal, but the RAG pattern scales:
-  - A creator with 100+ videos wouldn't fit in the LLM's context window.
-  - RAG retrieves only the most semantically relevant documents per query.
-  - This module demonstrates production-grade design thinking — which is
-    exactly what a university panel evaluates in a FYP.
+Why ALL videos, not top-k retrieval?
+  The first version retrieved the top-3 profiles for a generic query
+  (RAG_TOP_K = 3). With 10 videos the LLM never saw 7 of them, and one
+  eyeshadow-palette video out of 10 became the creator's whole niche.
+  Summarising a creator needs every video; 10-50 short profiles fit in the
+  context window. (Retrieval is still used where it helps: the Scripting
+  Agent fetches the few past videos closest to a new topic.)
+
+Why count in code?
+  Format, tone, hook type, pacing and topics can be counted. The LLM is bad
+  at counting and over-weights whatever is most vivid, so the counts are
+  computed in profile_stats.py, given to the LLM as facts, and written into
+  the final profile. The LLM only writes the descriptive fields.
 """
 
 import json
 import time
-from typing import Any
+from typing import Any, Callable
 
 from langchain_core.runnables import Runnable
-from langchain_core.retrievers import BaseRetriever
 from rich.console import Console
 
 try:
     from llm_chain import LocalLLMError, json_chain, provider_label
+    from profile_stats import apply_stats, compute_stats, stats_text
 except ImportError:  # imported as a package, e.g. by Module 2
     from module1_style_extraction.llm_chain import LocalLLMError, json_chain, provider_label
+    from module1_style_extraction.profile_stats import apply_stats, compute_stats, stats_text
 
 console = Console()
 
 # ─── Master Creator Profile Prompt Template ───────────────────────────────────
-# This prompt receives the retrieved video profiles as {context} and instructs
-# the LLM to synthesise ACROSS them to produce a creator-level fingerprint.
-#
-# Key prompt engineering choices:
-#   1. Explicit analyst role — grounds the LLM in content strategy domain.
-#   2. Instructs LLM to CROSS-REFERENCE across videos — prevents single-video bias.
-#   3. Schema provided inline — reduces hallucination of extra/missing fields.
-#   4. "ONLY output valid JSON" — standard JSON-mode instruction.
-CREATOR_PROFILE_PROMPT = """You are an expert content strategist and YouTube analytics specialist.
-You have been given structured profiles extracted from multiple videos by the SAME creator.
-Your task is to synthesize these individual video profiles into a single master creator profile
-that captures the creator's overall style, niche, and content patterns.
+#   1. Every video is in {context}; the measured counts are in {stats}.
+#   2. Explicit rule: describe what MOST videos do; a one-video topic is not the niche.
+#   3. Format (what kind of video) is kept apart from tone (how it sounds).
+#   4. Countable fields (tone, hooks, topics, pacing) are filled in by code afterwards.
+CREATOR_PROFILE_PROMPT = """You are an expert content strategist for short-form video creators.
+Below are profiles of ALL the short videos one creator has made, followed by counts
+measured across those videos. Write a single master profile of the creator.
 
-RETRIEVED VIDEO PROFILES (from vector database):
+VIDEO PROFILES:
 {context}
 
-Analyze ALL profiles carefully. Look for patterns, recurring elements, and consistent
-characteristics ACROSS videos. Then output ONLY a valid JSON object with this exact schema.
-Do NOT include any text before or after the JSON. Do NOT use markdown code blocks.
+MEASURED ACROSS ALL VIDEOS (computed by code; treat these counts as facts):
+{stats}
+
+Rules:
+- Describe what MOST of the videos do. Weigh each topic by how many videos it appears in.
+- A topic that appears in only one video must NOT be the niche and must not dominate the summary.
+- Use the measured content format: a creator who mostly reviews or recommends products is a
+  reviewer, not an educator, even if they explain things along the way.
+- Use the video titles: they are written by the creator and are more reliable than the
+  automatic transcripts, which can contain misheard words and names.
+- Each "Shown:" line says what is ON SCREEN (people, setting, look, on-screen text), read from
+  the video frames. Topics and style come from what is said AND what is shown; a creator whose
+  videos are silent memes or POV skits is defined by their on-screen text and visuals.
+
+Output ONLY a valid JSON object with this exact schema. No text before or after it, no markdown.
 
 {{
-  "creator_niche": "the specific content niche this creator focuses on (e.g. 'Web Development & Programming Humor')",
-  "signature_hooks": ["2-4 hook styles this creator commonly uses, based on patterns across videos"],
-  "dominant_tone": "the most consistent tone observed across all videos",
-  "avg_pacing": "one of: Slow, Moderate, Fast-paced — based on the majority of videos",
-  "typical_structure": "the content structure pattern used across most videos (e.g. Hook → Problem → Solution → Punchline)",
-  "target_audience": "who this content is aimed at — infer from topics, language complexity, and references used",
-  "recurring_topics": ["3-6 themes or subject areas that appear across multiple videos"],
-  "content_style_summary": "3-4 sentences describing the creator's overall style, voice, and what makes their content distinctive",
-  "visual_style_suggestions": [
-    "3-4 visual or editing style suggestions inferred from the tone and pacing",
-    "Examples: Fast cuts matching the quick pacing, Code snippets as B-roll, Meme overlays for humor beats"
-  ]
+  "creator_niche": "the specific niche, based on the most common topics and formats (e.g. 'Affordable makeup & skincare reviews')",
+  "typical_structure": "the content structure used in most videos (e.g. Hook → Product demo → Verdict → CTA)",
+  "target_audience": "who this content is for; infer from topics, language and references",
+  "content_style_summary": "3-4 sentences on the creator's overall style, voice and what makes their content distinctive, reflecting the range of their videos",
+  "visual_style_suggestions": ["3-4 visual or editing suggestions that match what the videos actually show (the Shown lines) and fit the format, tone and pacing"]
 }}"""
 
 
@@ -79,146 +85,120 @@ def create_creator_profile_chain(groq_api_key: str | None = None) -> Runnable:
     backward compatibility and ignored.
 
     Returns:
-        A Runnable that accepts {"context": str} (formatted retrieved video
-        profiles) and returns a dict matching the master creator profile schema.
+        A Runnable that accepts {"context": str, "stats": str} (all video
+        profiles and the measured counts) and returns the descriptive fields.
     """
     return json_chain(CREATOR_PROFILE_PROMPT, temperature=0.4, max_tokens=2048)
 
 
-def _format_retrieved_docs(docs: list) -> str:
+def _shown(visual: dict) -> str:
+    """One line on what the video shows (Module 1 visual read), "" if not read."""
+    parts = [f"{k}: {visual[k]}" for k in ("people", "setting", "visual_style") if visual.get(k)]
+    text = " | ".join(str(t) for t in (visual.get("on_screen_text") or [])[:4])
+    if text:
+        parts.append(f"on-screen text: {text[:200]}")
+    return ("Shown: " + "; ".join(parts)) if parts else ""
+
+
+def format_profiles(profiles: list[dict], max_chars: int = 24000) -> str:
     """
-    Format a list of LangChain Document objects into a single context string.
-
-    The retrieved documents have .page_content (the embedded text) and
-    .metadata (the stored metadata dict). We format them clearly so the
-    LLM can distinguish between individual video profiles.
-
-    Args:
-        docs: List of Document objects from the retriever.
-
-    Returns:
-        A formatted multi-line string with all documents clearly separated.
+    All per-video profiles as compact text for the LLM. With very many videos
+    the summaries are shortened so the whole list still fits.
     """
-    if not docs:
-        return "No video profiles were retrieved from the database."
-
-    formatted_parts = []
-    for i, doc in enumerate(docs, start=1):
-        # Include metadata to help the LLM understand the source of each profile
-        metadata_str = ""
-        if doc.metadata:
-            meta_items = [f"{k}: {v}" for k, v in doc.metadata.items()]
-            metadata_str = f"[Source: {', '.join(meta_items)}]\n"
-
-        formatted_parts.append(
-            f"--- VIDEO PROFILE {i} ---\n"
-            f"{metadata_str}"
-            f"{doc.page_content}\n"
-        )
-
-    return "\n".join(formatted_parts)
+    if not profiles:
+        return "No video profiles available."
+    summary_chars = max(80, min(400, max_chars // max(1, len(profiles)) - 250))
+    parts = []
+    for i, p in enumerate(profiles, start=1):
+        parts.append("\n".join(line for line in [
+            f"--- VIDEO {i} ---",
+            f"Title: {p.get('title')}" if p.get("title") else "",
+            f"Topic: {p.get('topic', '')} (tags: {', '.join(p.get('topic_tags') or [])})",
+            f"Format: {p.get('content_format', 'Unknown')} | Tone: {p.get('tone', '')} | "
+            f"Hook: {p.get('hook_type', '')} | Pacing: {p.get('pacing', '')}",
+            f"Structure: {p.get('structure', '')}",
+            f"Opening line: {str(p.get('hook_text', ''))[:200]}",
+            f"Summary: {str(p.get('transcript_summary', ''))[:summary_chars]}",
+            _shown(p.get("visual") or {}),
+        ] if line))
+    return "\n\n".join(parts)
 
 
 def build_creator_profile(
-    retriever: BaseRetriever,
     chain: Runnable,
-    query: str,
+    profiles: list[dict],
+    embed: Callable[[list[str]], list] | None = None,
     max_retries: int = 2,
 ) -> dict[str, Any]:
     """
-    Execute the full RAG pipeline to build the master creator profile.
+    Build the master creator profile from ALL per-video profiles.
 
     Steps:
-      1. Retrieve the most relevant video profiles from ChromaDB using the query.
-      2. Format the retrieved documents into a context string.
-      3. Pass the context to the LLM chain.
-      4. Parse, validate, and return the JSON response.
+      1. Count formats, tones, hooks, pacing and topics across all videos
+         (topic tags grouped by embedding similarity via `embed`).
+      2. Give the LLM every profile plus the counts; it writes the niche,
+         structure, audience, summary and visual suggestions.
+      3. Write the counted fields into the result (apply_stats).
 
     Args:
-        retriever:   BaseRetriever from get_retriever() wrapping ChromaDB.
         chain:       LCEL chain from create_creator_profile_chain().
-        query:       Natural-language query used to retrieve relevant documents.
-                     Should be broad enough to surface all video profiles.
+        profiles:    Every per-video profile (see vector_store.stored_videos).
+        embed:       texts → vectors, for grouping similar topic tags
+                     (e.g. vector_store.embeddings.embed_documents). None =
+                     only identical tags are grouped.
         max_retries: Max retry attempts on JSON parse failure.
 
-    Returns:
-        Dict matching the master creator profile schema.
-
     Raises:
-        RuntimeError: If retrieval or LLM synthesis fails after all retries.
+        RuntimeError: No profiles, or the LLM fails after all retries.
     """
-    # ─── Step 1: Retrieve relevant documents from ChromaDB ────────────────────
-    console.print(f"\n  [cyan]🔍 Querying ChromaDB vector store...[/cyan]")
-    display_query = query[:80] + "..." if len(query) > 80 else query
-    console.print(f"  [dim]Query: {display_query}[/dim]")
+    profiles = [p for p in profiles if p and p.get("topic") != "Unknown (empty transcript)"]
+    if not profiles:
+        raise RuntimeError("No video profiles to build a creator profile from. "
+                           "Ensure video profiles were stored successfully in Stage 3.")
 
-    try:
-        # retriever.invoke() embeds the query and performs cosine similarity
-        # search, returning Document objects sorted by relevance.
-        docs = retriever.invoke(query)
-        console.print(
-            f"  [green]✓ Retrieved {len(docs)} document(s) from ChromaDB[/green]"
-        )
-    except Exception as e:
-        raise RuntimeError(f"ChromaDB retrieval failed: {e}") from e
+    # ─── Step 1: Count across all videos ─────────────────────────────────────
+    stats = compute_stats(profiles, embed=embed)
+    counts = stats_text(stats)
+    console.print(f"\n  [cyan]📊 Measured across all {len(profiles)} videos:[/cyan]")
+    for line in counts.splitlines():
+        console.print(f"  [dim]{line}[/dim]")
 
-    if not docs:
-        raise RuntimeError(
-            "No documents retrieved from ChromaDB. "
-            "Ensure video profiles were stored successfully in Stage 3."
-        )
-
-    # ─── Step 2: Format context for the LLM ──────────────────────────────────
-    context = _format_retrieved_docs(docs)
+    context = format_profiles(profiles)
     console.print(f"  [dim]Context prepared: {len(context)} characters[/dim]")
 
-    # ─── Step 3: LLM synthesis with retry logic ───────────────────────────────
+    # ─── Step 2: LLM synthesis with retry logic ──────────────────────────────
     last_error: Exception | None = None
-
     for attempt in range(1, max_retries + 2):
         try:
             console.print(
                 f"\n  [cyan]🤖 Synthesising creator profile via {provider_label()}[/cyan] "
                 f"(attempt {attempt}/{max_retries + 1})..."
             )
+            creator_profile: dict = chain.invoke({"context": context, "stats": counts})
 
-            # Invoke the chain — {context} placeholder in the prompt is filled here.
-            creator_profile: dict = chain.invoke({"context": context})
-
-            # ── Schema validation ────────────────────────────────────────────
-            required_keys = [
-                "creator_niche", "signature_hooks", "dominant_tone",
-                "avg_pacing", "typical_structure", "target_audience",
-                "recurring_topics", "content_style_summary",
-                "visual_style_suggestions"
-            ]
-            missing = [k for k in required_keys if k not in creator_profile]
+            required_keys = ["creator_niche", "typical_structure", "target_audience",
+                             "content_style_summary"]
+            missing = [k for k in required_keys if not creator_profile.get(k)]
             if missing:
                 raise ValueError(f"LLM response missing keys: {missing}")
+            suggestions = creator_profile.get("visual_style_suggestions") or []
+            creator_profile["visual_style_suggestions"] = (
+                [suggestions] if isinstance(suggestions, str) else list(suggestions))
 
-            # Ensure list fields are actually lists
-            for list_key in ["signature_hooks", "recurring_topics", "visual_style_suggestions"]:
-                if isinstance(creator_profile.get(list_key), str):
-                    creator_profile[list_key] = [creator_profile[list_key]]
-
-            console.print(
-                "  [green]✓ Creator profile synthesised successfully[/green]"
-            )
+            # ─── Step 3: the counted fields come from code, not the LLM ──────
+            creator_profile = apply_stats(creator_profile, stats)
+            console.print("  [green]✓ Creator profile synthesised successfully[/green]")
             return creator_profile
 
         except (json.JSONDecodeError, ValueError, KeyError, LocalLLMError) as e:
             last_error = e
-            console.print(
-                f"  [yellow]⚠ Parse error (attempt {attempt}): {e}[/yellow]"
-            )
+            console.print(f"  [yellow]⚠ Parse error (attempt {attempt}): {e}[/yellow]")
             if attempt <= max_retries:
                 time.sleep(2)
                 continue
 
         except Exception as e:
-            raise RuntimeError(
-                f"LLM call failed during profile synthesis: {e}"
-            ) from e
+            raise RuntimeError(f"LLM call failed during profile synthesis: {e}") from e
 
     raise RuntimeError(
         f"Failed to build valid creator profile after {max_retries + 1} attempts. "

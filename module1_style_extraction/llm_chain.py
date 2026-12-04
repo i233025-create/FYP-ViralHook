@@ -33,9 +33,21 @@ def provider_label() -> str:
     return f"ollama ({os.getenv('OLLAMA_MODEL', 'qwen2.5:3b')})"
 
 
-def json_chain(template: str, temperature: float, max_tokens: int) -> Runnable:
-    """prompt | shared LLM (JSON mode) → dict."""
+def _context_for(text: str, max_tokens: int) -> int | None:
+    """Ollama context big enough for a long prompt (~3 characters per token); None = default."""
+    needed = len(text) // 3 + max_tokens + 256
+    return None if needed <= 4096 else min(32768, 1 << (needed - 1).bit_length())
+
+
+def json_chain(template: str, temperature: float, max_tokens: int, model: str | None = None) -> Runnable:
+    """prompt | shared LLM (JSON mode) → dict. model=None → the provider's default model."""
     prompt = ChatPromptTemplate.from_template(template)
-    llm = RunnableLambda(lambda value: chat_json(
-        value.to_messages()[-1].content, temperature=temperature, max_tokens=max_tokens))
-    return prompt | llm
+
+    def call(value):
+        text = value.to_messages()[-1].content
+        num_ctx = _context_for(text, max_tokens)
+        extra = {"num_ctx": num_ctx} if num_ctx else {}
+        if model:
+            extra["model"] = model
+        return chat_json(text, temperature=temperature, max_tokens=max_tokens, **extra)
+    return prompt | RunnableLambda(call)

@@ -53,14 +53,27 @@ _PATHS               = CreatorPaths.from_env()
 INPUT_VIDEOS_DIR     = _PATHS.input_videos
 OUTPUT_PROFILE_PATH  = _PATHS.multimodal_profile
 ALLOWED_EXTENSIONS   = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
-WHISPER_MODEL        = "base"
+# Only used for a video Module 1 has no transcript for (normally none: Module 2
+# reuses Module 1's large-v3 transcripts and profiles from its ChromaDB).
+WHISPER_MODEL        = os.getenv("MODULE2_WHISPER_MODEL", "base")
 
+
+
+def _module1_videos() -> dict:
+    """Module 1's stored videos by file name: their transcript and profile are reused."""
+    try:
+        from module1_style_extraction.vector_store import initialize_vector_store, stored_videos
+        store = initialize_vector_store(str(CreatorPaths.from_env().chroma_db), "video_profiles")
+        return {Path(v["video_url"]).name: v for v in stored_videos(store) if v.get("video_url")}
+    except Exception as e:   # no Module 1 data: every video is transcribed here instead
+        console.print(f"[yellow]⚠ Module 1 data not available ({e}); transcribing here.[/yellow]")
+        return {}
 
 def main():
     console.print(Panel.fit(
         "[bold cyan]Module 2: Multimodal RAG Pipeline[/bold cyan]\n"
-        "  → Transcription:   Whisper (reused from Module 1)\n"
-        "  → Text Profile:    LLM (local Ollama by default, Groq optional)\n"
+        "  → Transcription:   reused from Module 1 (ChromaDB)\n"
+        "  → Text Profile:    reused from Module 1 (LLM only as a fallback)\n"
         "  → Visual:          CLIP ViT-B/32 (open-clip-torch)\n"
         "  → Shot Detection:  PySceneDetect\n"
         "  → Audio:           librosa\n"
@@ -111,6 +124,10 @@ def main():
         build_multimodal_creator_profile,
     )
 
+    module1 = _module1_videos()
+    console.print(f"[green]✓ Module 1 transcripts + profiles found for "
+                  f"{sum(1 for v in video_files if v.name in module1)}/{len(video_files)} video(s)[/green]")
+
     all_results = []
     for idx, video_path in enumerate(video_files, start=1):
         console.rule(f"[bold]Video {idx}/{len(video_files)}: {video_path.name}[/bold]")
@@ -121,6 +138,7 @@ def main():
             qdrant_client=qdrant_client,
             groq_api_key=groq_api_key,
             whisper_model_size=WHISPER_MODEL,
+            module1_video=module1.get(video_path.name),
             verbose=True,
         )
         all_results.append(result)

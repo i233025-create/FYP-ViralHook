@@ -18,8 +18,8 @@ Pipeline Stages:
   │ STAGE 3: Vector Storage (per video)                                 │
   │   Profile text → all-MiniLM-L6-v2 embedding → ChromaDB             │
   │                                                                     │
-  │ STAGE 4: RAG Synthesis (once, after all videos)                     │
-  │   Query → ChromaDB retrieval → LLM → creator profile               │
+  │ STAGE 4: Creator profile (once, after all videos)                   │
+  │   ALL video profiles + counts (profile_stats) → LLM → profile      │
   │                                                                     │
   │ STAGE 5: Output                                                     │
   │   Print JSON to terminal + save to creator_profile.json            │
@@ -27,6 +27,7 @@ Pipeline Stages:
 
 Run with:
   python main.py
+  python main.py --reprofile   # redo stages 2-4 from the stored transcripts (no Whisper)
 
 Prerequisites:
   - Ollama running locally (default), or LLM_PROVIDER=groq + GROQ_API_KEY in .env
@@ -64,7 +65,6 @@ from config import (
     INPUT_MODE,
     LOCAL_VIDEO_DIR,
     API_CALL_DELAY,
-    RAG_TOP_K,
     MAX_JSON_RETRIES,
     NATIVE_TRANSCRIPT,
     NATIVE_LANGUAGES,
@@ -74,8 +74,10 @@ from config import (
 import transcriber
 from transcriber import process_video, process_local_video, get_local_videos
 from video_profiler import create_video_profiler_chain, extract_video_profile
-from vector_store import initialize_vector_store, store_video_profile, get_retriever
+from vector_store import initialize_vector_store, store_video_profile, stored_videos
 from creator_profiler import create_creator_profile_chain, build_creator_profile
+from profile_stats import asr_noise, load_captions, video_title
+from visual_read import read_video, release_vision_model, visual_read_enabled
 from llm_chain import provider_label
 
 console = Console()
@@ -87,11 +89,11 @@ def print_banner() -> None:
     Rich's Panel widget creates a bordered box with coloured text.
     """
     banner_text = (
-        "  [green]→[/green] Transcription:  [white]OpenAI Whisper (tiny, local CPU)[/white]\n"
+        f"  [green]→[/green] Transcription:  [white]OpenAI Whisper ({WHISPER_MODEL}, local)[/white]\n"
         f"  [green]→[/green] LLM:            [white]{provider_label()}[/white]\n"
         "  [green]→[/green] Embeddings:     [white]all-MiniLM-L6-v2 (HuggingFace, local)[/white]\n"
         "  [green]→[/green] Vector Store:   [white]ChromaDB (local, persistent)[/white]\n"
-        "  [green]→[/green] Creator:        [white]Fireship — 3 YouTube Shorts[/white]"
+        f"  [green]→[/green] Videos:         [white]{LOCAL_VIDEO_DIR if INPUT_MODE == 'local' else 'YouTube URLs'}[/white]"
     )
     console.print(Panel(
         banner_text,
@@ -191,7 +193,11 @@ def print_video_summary(profile: dict, video_index: int) -> None:
     table.add_column("Field", style="cyan bold", width=18)
     table.add_column("Value", style="white")
 
+    if profile.get("title"):
+        table.add_row("Title", profile["title"][:80])
     table.add_row("Topic", profile.get("topic", "N/A"))
+    table.add_row("Format", profile.get("content_format", "N/A"))
+    table.add_row("Topic tags", ", ".join(profile.get("topic_tags", [])) or "N/A")
     table.add_row("Hook Type", profile.get("hook_type", "N/A"))
     table.add_row("Structure", profile.get("structure", "N/A"))
     table.add_row("Tone", profile.get("tone", "N/A"))
@@ -245,7 +251,7 @@ def native_transcripts(source: str, transcript_en: str, spoken_language: str,
     return transcript_ur, transcript_roman
 
 
-def main() -> None:
+def main(reprofile: bool = False) -> None:
     """
     Main orchestration function — runs the full pipeline end-to-end.
 
@@ -267,7 +273,6 @@ def main() -> None:
     #   - vector_store: ChromaDB + embedding model (loads ~90MB model once)
     #   - video_chain: stateless LCEL chain (prompt | llm | parser)
     #   - creator_chain: stateless LCEL chain for synthesis
-    #   - retriever: wraps vector_store for similarity search
     console.print(Rule("[bold yellow]Initialising AI Components[/bold yellow]", style="yellow"))
 
     console.print()
@@ -280,11 +285,75 @@ def main() -> None:
     creator_chain = create_creator_profile_chain()
     console.print("  [green]✓ Creator profile chain ready[/green]")
 
-    retriever = get_retriever(vector_store, k=RAG_TOP_K)
+    # The creator's own captions (captions.csv next to the videos), if any
+    captions = load_captions(LOCAL_VIDEO_DIR) if INPUT_MODE == "local" else {}
+    if captions:
+        console.print(f"  [green]✓ captions.csv: {len(captions)} caption(s)[/green]")
 
     console.print()
     console.print(Rule("[bold green]Initialisation Complete[/bold green]", style="green"))
     console.print()
+
+    if reprofile:
+        # Stages 2-4 again from the transcripts already in ChromaDB (no Whisper)
+        stored = stored_videos(vector_store)
+        if not stored:
+            console.print("\n[bold red]✗ Nothing stored in ChromaDB yet — run without --reprofile first.[/bold red]")
+            sys.exit(1)
+        video_sources = [v["video_url"] for v in stored]
+        per_video_profiles = []
+        for v in stored:
+            profile = profile_and_store(video_chain, vector_store, v["index"], len(stored), v["video_url"],
+                                        v["transcript"], v["language"], v["transcript_ur"],
+                                        v["transcript_roman"], video_title(v["video_url"], captions),
+                                        (v.get("profile") or {}).get("visual"))
+            if profile:
+                per_video_profiles.append(profile)
+    else:
+        video_sources, per_video_profiles = transcribe_and_profile(video_chain, vector_store, captions)
+    synthesise(creator_chain, vector_store, per_video_profiles, video_sources)
+
+
+def profile_and_store(video_chain, vector_store, idx: int, total: int, source: str, transcript: str,
+                      language: str, transcript_ur: str, transcript_roman: str, title: str,
+                      visual: dict | None = None) -> dict | None:
+    """Stages 2 + 3 for one video: its profile (LLM) and its ChromaDB entry. None = failed."""
+    console.print(
+        f"\n[bold cyan]▶ STAGE 2 — Profile Extraction[/bold cyan] "
+        f"[dim](Video {idx}/{total})[/dim]"
+    )
+    console.print(f"  [dim]Title: {title[:100]}[/dim]")
+    try:
+        profile = extract_video_profile(
+            chain=video_chain,
+            transcript=transcript,
+            video_url=source,  # works for both file path and URL
+            max_retries=MAX_JSON_RETRIES,
+            title=title,
+            transcript_roman=transcript_roman,
+            visual=visual,
+        )
+    except RuntimeError as e:
+        console.print(f"  [red]✗ Profile extraction failed: {e}[/red]")
+        console.print("  [yellow]  Skipping storage for this video...[/yellow]")
+        return None
+
+    print_video_summary(profile, idx)
+
+    console.print(
+        f"[bold cyan]▶ STAGE 3 — Storing in ChromaDB[/bold cyan] "
+        f"[dim](Video {idx}/{total})[/dim]"
+    )
+    try:
+        store_video_profile(vector_store, profile, idx, transcript=transcript, language=language,
+                            transcript_ur=transcript_ur, transcript_roman=transcript_roman)
+    except Exception as e:
+        console.print(f"  [red]✗ ChromaDB storage failed: {e}[/red]")
+    return profile
+
+
+def transcribe_and_profile(video_chain, vector_store, captions: dict) -> tuple[list, list]:
+    """Stages 1-3 for every video. Returns (video sources, per-video profiles)."""
 
     # ─── STAGES 1 + 2 + 3: Per-Video Processing Loop ──────────────────────────
     # We process videos SEQUENTIALLY (not in parallel) for two reasons:
@@ -353,45 +422,35 @@ def main() -> None:
             source, transcript, spoken_language, INPUT_MODE == "local")
         transcriber.last_language = spoken_language   # the Urdu pass overwrote it
 
+        # Music / on-screen-text-only reels: Whisper returns "Thanks for watching!"
+        # or a stray word. That is not the creator speaking — drop it so the
+        # profile comes from the caption, or the video is left out.
+        if asr_noise(transcript) and asr_noise(transcript_roman):
+            console.print(f"  [yellow]⚠ No speech detected (Whisper heard {transcript.strip()[:40]!r}); "
+                          f"using caption + on-screen text + scenes[/yellow]")
+            transcript, transcript_ur, transcript_roman = "", "", ""
+
         # Show a quick transcript preview for sanity-checking
         preview = transcript[:120].replace("\n", " ")
         if len(transcript) > 120:
             preview += "..."
         console.print(f"  [dim]Preview: \"{preview}\"[/dim]")
 
-        # ── STAGE 2: Per-Video Profile Extraction ─────────────────────────────
-        console.print(
-            f"\n[bold cyan]▶ STAGE 2 — Profile Extraction[/bold cyan] "
-            f"[dim](Video {idx}/{len(video_sources)})[/dim]"
-        )
+        # ── STAGE 1c: What is on screen (OCR text + scenes), speech or not ────
+        visual = {}
+        if INPUT_MODE == "local" and visual_read_enabled():
+            console.print("  [cyan]Reading on-screen text and scenes...[/cyan]")
+            visual = read_video(source)
+            console.print(f"  [dim]On-screen text: {len(visual['on_screen_text'])} line(s) | "
+                          f"setting: {visual.get('setting') or '-'} | people: {visual.get('people') or '-'}[/dim]")
 
-        try:
-            profile = extract_video_profile(
-                chain=video_chain,
-                transcript=transcript,
-                video_url=source,  # works for both file path and URL
-                max_retries=MAX_JSON_RETRIES,
-            )
-            per_video_profiles.append(profile)
-        except RuntimeError as e:
-            console.print(f"  [red]✗ Profile extraction failed: {e}[/red]")
-            console.print("  [yellow]  Skipping storage for this video...[/yellow]")
+        # ── STAGES 2 + 3: Per-video profile + ChromaDB storage ────────────────
+        profile = profile_and_store(video_chain, vector_store, idx, len(video_sources), source,
+                                    transcript, transcriber.last_language, transcript_ur,
+                                    transcript_roman, video_title(source, captions), visual)
+        if profile is None:
             continue
-
-        print_video_summary(profile, idx)
-
-        # ── STAGE 3: ChromaDB Storage ─────────────────────────────────────────
-        console.print(
-            f"[bold cyan]▶ STAGE 3 — Storing in ChromaDB[/bold cyan] "
-            f"[dim](Video {idx}/{len(video_sources)})[/dim]"
-        )
-
-        try:
-            store_video_profile(vector_store, profile, idx, transcript=transcript,
-                                language=transcriber.last_language,
-                                transcript_ur=transcript_ur, transcript_roman=transcript_roman)
-        except Exception as e:
-            console.print(f"  [red]✗ ChromaDB storage failed: {e}[/red]")
+        per_video_profiles.append(profile)
 
         # ── Rate limit guard ──────────────────────────────────────────────────
         if idx < len(video_sources):
@@ -409,6 +468,12 @@ def main() -> None:
         )
         sys.exit(1)
 
+    release_vision_model()   # free the GPU for the creator-profile LLM
+    return video_sources, per_video_profiles
+
+
+def synthesise(creator_chain, vector_store, per_video_profiles: list, video_sources: list) -> None:
+    """Stage 4 (creator profile from ALL videos) and Stage 5 (save + summary)."""
     console.print()
     console.print(Rule(
         f"[bold green]Per-Video Processing Complete "
@@ -419,26 +484,18 @@ def main() -> None:
 
     # ─── STAGE 4: RAG — Master Creator Profile Synthesis ─────────────────────
     console.print(Rule(
-        "[bold magenta]STAGE 4 — RAG: Master Creator Profile Synthesis[/bold magenta]",
+        "[bold magenta]STAGE 4 — Master Creator Profile (all videos)[/bold magenta]",
         style="magenta"
     ))
     console.print()
 
-    # This query is deliberately broad — we want the retriever to surface
-    # all video profiles, not just ones matching a narrow keyword.
-    # With k=3 and 3 videos this retrieves everything, but a well-formed
-    # query is important for when the collection scales to dozens of videos.
-    rag_query = (
-        "Analyze the content style, tone, pacing, hook strategies, and target audience "
-        "of this creator based on all their videos. Include recurring topics, signature "
-        "phrases, and overall content patterns."
-    )
-
+    # Every video of this run goes in (no top-k retrieval: see creator_profiler.py);
+    # the embedding model groups similar topic tags before they are counted.
     try:
         creator_profile = build_creator_profile(
-            retriever=retriever,
             chain=creator_chain,
-            query=rag_query,
+            profiles=per_video_profiles,
+            embed=vector_store.embeddings.embed_documents,
             max_retries=MAX_JSON_RETRIES,
         )
     except RuntimeError as e:
@@ -488,4 +545,6 @@ def main() -> None:
 # `if __name__ == "__main__"` ensures main() only runs when this script is
 # executed directly (`python main.py`), not when imported as a module.
 if __name__ == "__main__":
-    main()
+    # --reprofile: redo the profiles from the transcripts already in ChromaDB
+    # (after a prompt change) without running Whisper again.
+    main(reprofile="--reprofile" in sys.argv[1:])
