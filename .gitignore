@@ -89,3 +89,7 @@ profiles_archive/
 
 # ── Product data: database, per-user workspaces, dev JWT secret ──────────────
 /data/
+
+# E5 generated clips (large)
+experiments/video_e5/outputs/
+experiments/video_e5/inputs/
