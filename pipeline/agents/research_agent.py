@@ -358,7 +358,7 @@ def _search_video_ids(query: str, api_key: str, now: datetime,
         return cached
 
     YOUTUBE_QUOTA_USED["units"] += 100
-    response = requests.get(YOUTUBE_SEARCH_URL, params={
+    response = _yt_get(YOUTUBE_SEARCH_URL, {
         "part": "id",
         "q": query,
         "type": "video",
@@ -368,13 +368,28 @@ def _search_video_ids(query: str, api_key: str, now: datetime,
         "order": "viewCount",              # outlier score removes big-channel bias
         "maxResults": SEARCH_MAX_RESULTS,
         "key": api_key,
-    }, timeout=15)
+    })
     response.raise_for_status()
 
     ids = [item["id"]["videoId"] for item in response.json().get("items", [])
            if item.get("id", {}).get("videoId")]
     _save_cache(cache_key, ids)
     return ids
+
+
+
+def _yt_get(url: str, params: dict) -> requests.Response:
+    """GET with 3 tries for network drops, timeouts and 5xx. 4xx (quota, bad key) fail at once."""
+    for attempt in range(3):
+        try:
+            response = requests.get(url, params=params, timeout=15)
+            if getattr(response, "status_code", 200) < 500 or attempt == 2:
+                return response
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == 2:
+                raise
+        time.sleep(5 * (attempt + 1))
+    return response
 
 
 def parse_iso_duration(duration: str) -> int:
@@ -391,9 +406,9 @@ def _batched_get(url: str, ids: list[str], part: str, api_key: str) -> list[dict
     items: list[dict] = []
     for i in range(0, len(ids), 50):
         YOUTUBE_QUOTA_USED["units"] += 1
-        response = requests.get(url, params={
+        response = _yt_get(url, {
             "part": part, "id": ",".join(ids[i:i + 50]), "key": api_key,
-        }, timeout=15)
+        })
         response.raise_for_status()
         items.extend(response.json().get("items", []))
     return items
@@ -449,10 +464,10 @@ def _fetch_subscribers(channel_ids: list[str], api_key: str) -> dict[str, int | 
 def _recent_upload_ids(playlist_id: str, api_key: str) -> list[tuple[str, str]]:
     """(video_id, published_at) of a channel's latest uploads. 1 quota unit."""
     YOUTUBE_QUOTA_USED["units"] += 1
-    response = requests.get(YOUTUBE_PLAYLIST_ITEMS_URL, params={
+    response = _yt_get(YOUTUBE_PLAYLIST_ITEMS_URL, {
         "part": "contentDetails", "playlistId": playlist_id,
         "maxResults": BASELINE_UPLOADS, "key": api_key,
-    }, timeout=15)
+    })
     response.raise_for_status()
     return [(it["contentDetails"]["videoId"], it["contentDetails"].get("videoPublishedAt", ""))
             for it in response.json().get("items", []) if it.get("contentDetails", {}).get("videoId")]

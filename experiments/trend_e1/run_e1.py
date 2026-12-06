@@ -218,6 +218,11 @@ def main() -> None:
                         help="reuse the queries of that day's YouTube run (before/after comparisons)")
     args = parser.parse_args()
 
+    if sys.platform == "win32" and not args.score:
+        # Keep the laptop from idle-sleeping mid-run (a sleep on 2026-11-26 stretched one run to 18 h).
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+
     if args.score:
         text = score_labels(args.score)
         print(text)
