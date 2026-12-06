@@ -65,6 +65,12 @@ Flow:
                          high confidence.
   [6] Labeling           local LLM names each top cluster and explains it.
                          Never outputs numbers. Fallback: cleaned top title.
+  [7] Web check (opt.)   TREND_WEB_CHECK=1: web_search.web_check() on the
+                         shown topics (Google News PK + Wikipedia pageviews,
+                         last 7 days vs the 3 weeks before). Adds web_check /
+                         web_confirmed; never changes trend_type or ranking.
+                         On the 80 hand-labelled E1 rows it did not help
+                         (experiments/trend_e1/results/web_check_eval.md).
 
 Fallback:
   If the source's credentials are missing or the API fails, the node returns
@@ -207,6 +213,12 @@ SNAPSHOTS = bool(_env_number("SNAPSHOTS", 1))
 SNAPSHOT_DIR = Path(__file__).parent.parent / "cache" / "snapshots"
 MIN_MEASURED_MEMBERS = 2
 REQUIRE_MEASURED_GROWTH = bool(_env_number("REQUIRE_MEASURED_GROWTH", 1))
+
+# Check 5 (web_search.py): is the topic also growing outside YouTube (Google
+# News, Wikipedia pageviews)? Off by default so E1 runs stay comparable. It
+# runs on the shown top-k only and never changes trend_type or the ranking:
+# it adds trend["web_check"] and marks a topic that fails as YouTube-only.
+WEB_CHECK = bool(_env_number("WEB_CHECK", 0))
 
 TYPE_RANK = {"trend": 0, "emerging": 1, "evergreen": 2, "topic": 3}
 HIDDEN_TYPES = {"one_off_viral", "single_creator"}
@@ -1341,6 +1353,19 @@ def _collect_instagram(queries: list[str], niche: str, now: datetime, ig_config:
     return posts, None
 
 
+def add_web_checks(trends: list[dict], now: datetime) -> None:
+    """
+    Check 5 on the shown trends (labels must exist: the topic name is the query).
+    Adds trend["web_check"] = web_search.web_check(...) and
+    trend["web_confirmed"] (True / False, or None when there was no web signal).
+    """
+    from pipeline.agents import web_search   # imported here: only needed when enabled
+    for t in trends:
+        t["web_check"] = web_search.web_check(t.get("topic") or (t.get("titles") or [""])[0], now)
+        t["web_confirmed"] = t["web_check"]["passes"]
+        print(f"[ResearchAgent] Web check '{t.get('topic', '')[:40]}': {t['web_check']['reason']}")
+
+
 def run_research(profile: dict, niche: str, top_k: int = TOP_K_TRENDS,
                  now: datetime | None = None,
                  api_key: str | None = None,
@@ -1419,6 +1444,9 @@ def run_research(profile: dict, niche: str, top_k: int = TOP_K_TRENDS,
         return fail(f"No multi-creator cluster matched the creator's topics "
                     f"(creator_fit < {min_fit})", reached_api=True)
     label_trends(trends, niche)
+    if WEB_CHECK:
+        add_web_checks(trends, now)
+        stats["web_confirmed"] = sum(1 for t in trends if t["web_check"]["passes"])
     return {"trends": trends, "queries": queries, "source": SOURCE_NAMES[source],
             "error": None, "stats": stats}
 
