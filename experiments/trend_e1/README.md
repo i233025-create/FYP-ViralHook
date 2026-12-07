@@ -129,3 +129,25 @@ Each niche in `niches.json` has `"languages": ["en", "ur"]` and two
 
 `"languages": ["ur"]` keeps only Urdu and Roman Urdu, so it shows only Urdu
 trends. The extra cost is ~400 quota units per niche per day.
+
+## Check 5: web signal (2026-12-06)
+
+`TREND_WEB_CHECK=1` adds `web_check` to each shown topic (Google News PK +
+Wikipedia pageviews, the week before the run vs the 3 weeks before; no API keys).
+Tested on the 80 hand-labelled rows as of each row's own date:
+
+```bash
+py -3.10 experiments/trend_e1/web_check_eval.py
+```
+
+Result (`results/web_check_eval.md`): topics that pass are less often real
+trends (0.40, 10 rows) than those that fail (0.59, 70 rows). Shorts trends are
+specific hooks that news and Wikipedia do not cover, and product trends (iPhone
+Duo) had their news peak before the Shorts trend. So the check stays off and is
+not used for ranking.
+
+`SCRIPT_FACT_LOOKUP=1` gives the Scripting Agent Wikipedia sentences for the
+topic (`web_search.wiki_facts`) with the rule "state only these facts". On
+"Types of cricket balls and when each one is used", qwen2.5:1.5b wrote empty
+lines without facts ("Types of cricket balls!") and correct ones with them
+(red for Test cricket, white for one-day, pink for day/night matches).

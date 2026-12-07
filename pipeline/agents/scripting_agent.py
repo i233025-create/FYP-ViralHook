@@ -109,6 +109,10 @@ STYLE_LANGUAGE = "en"        # only transcripts spoken in this language define t
 MIN_TRANSCRIPT_WORDS = 20    # shorter transcripts (e.g. a 3-word music video) show no style
 MIN_BASELINE_WORDS = 150     # fewer words in total → style_match is low confidence
 EXAMPLE_MAX_CHARS = 900      # per transcript in the prompt (small-model context)
+# Facts from Wikipedia (web_search.wiki_facts) in the prompt, so the small local
+# model does not invent them (e.g. wrong cricket ball types). Off by default so
+# the scripting ablation stays comparable; SCRIPT_FACT_LOOKUP=1 in .env turns it on.
+FACT_LOOKUP = os.getenv("SCRIPT_FACT_LOOKUP", "0").strip().lower() not in ("", "0", "false", "no")
 
 GEN_TEMPERATURE = 0.7
 GEN_MAX_TOKENS = 1200
@@ -300,9 +304,11 @@ def usable_for_style(example: dict) -> bool:
             and (not language or language == STYLE_LANGUAGE))
 
 
-def prepare_context(profile: dict | None = None, paths: CreatorPaths | None = None) -> dict:
+def prepare_context(profile: dict | None = None, paths: CreatorPaths | None = None,
+                    topic: str | None = None) -> dict:
     """Load everything the scripting modes need, once per request (from `paths`, the
-    creator's workspace, or the single-creator layout when None)."""
+    creator's workspace, or the single-creator layout when None).
+    With FACT_LOOKUP and a topic, also Wikipedia facts for that topic."""
     profile = profile or _load_creator_profile(paths)
     all_examples = load_creator_examples(paths)
     examples = [e for e in all_examples if usable_for_style(e)]
@@ -319,8 +325,14 @@ def prepare_context(profile: dict | None = None, paths: CreatorPaths | None = No
           f"{len(retrieval_pool)} searchable for examples, "
           f"{baseline['baseline_words']} words{' — LOW CONFIDENCE' if baseline['low_confidence'] else ''}, "
           f"{baseline['wpm']} wpm ({baseline['wpm_source']}), budget {baseline['word_budget']} words")
+    facts = []
+    if FACT_LOOKUP and topic:
+        from pipeline.agents.web_search import wiki_facts
+        facts = wiki_facts(topic)
+        print(f"[ScriptingAgent] Fact lookup: {len(facts)} sentences from "
+              f"{sorted({f['source'] for f in facts}) or 'nothing found'}")
     return {"profile": profile, "examples": examples, "retrieval_pool": retrieval_pool,
-            "baseline": baseline}
+            "baseline": baseline, "facts": facts}
 
 
 # ─── [2] Retrieval ─────────────────────────────────────────────────────────────
@@ -385,6 +397,17 @@ def _trend_context(trend: dict | None) -> str:
     # Evidence video titles are deliberately left out: small models copy them
     # (hashtags and emoji included) instead of writing new lines.
     return "TREND CONTEXT:\n" + "\n".join(lines) + "\n\n" if lines else ""
+
+
+def _facts_context(facts: list[dict] | None) -> str:
+    """Looked-up facts, with the rule that is the point of looking them up."""
+    if not facts:
+        return ""
+    lines = "\n".join(f"- {f['text']}" for f in facts)
+    sources = ", ".join(dict.fromkeys(f["source"] for f in facts))
+    return ("FACTS (from Wikipedia: " + sources + "). Any fact, number or name you state must come "
+            "from this list. If a point you want is not here, say it in general words instead "
+            "of inventing details:\n" + lines + "\n\n")
 
 
 def _hook_instruction(hook_type: str) -> str:
@@ -486,14 +509,17 @@ def _output_spec(wpm: int, opener: str = "", card: dict | None = None) -> str:
 
 def build_prompt(mode: str, topic: str, hook_type: str, structure: str, profile: dict,
                  baseline: dict, examples: list[dict], trend: dict | None = None,
-                 feedback: list[str] | None = None, previous: ScriptOutput | None = None) -> str:
-    """Prompt for one generation. Only non-baseline modes see creator context."""
+                 feedback: list[str] | None = None, previous: ScriptOutput | None = None,
+                 facts: list[dict] | None = None) -> str:
+    """Prompt for one generation. Only non-baseline modes see creator context;
+    every mode sees the facts (topic knowledge, not creator history)."""
     prompt = (
         "You write 30-second short-form video scripts (YouTube Shorts / Reels).\n\n"
         f"TOPIC: {topic}\n"
         + _hook_instruction(hook_type)
         + f"STRUCTURE: {structure}\n\n"
         + _trend_context(trend)
+        + _facts_context(facts)
     )
     if mode != "no_history":
         prompt += _creator_context(profile, baseline, examples)
@@ -872,7 +898,7 @@ def run_mode(mode: str, topic: str, context: dict, examples: list[dict], hook_ty
 
     def attempt(feedback=None, previous=None) -> tuple[ScriptOutput, dict]:
         prompt = build_prompt(mode, topic, hook_type, structure, profile, baseline, shots,
-                              trend, feedback, previous)
+                              trend, feedback, previous, context.get("facts"))
         script = generate_script(prompt, script_id, hook_type)
         return script, evaluate_script(script, baseline, topic, transcripts)
 
@@ -962,7 +988,7 @@ def generate_variants(topic: str, trend: dict | None = None, profile: dict | Non
     Raises:
         LocalLLMError: if every variant failed.
     """
-    context = prepare_context(profile, paths)
+    context = prepare_context(profile, paths, topic)
     examples = retrieve_examples(context["retrieval_pool"], topic)
     results, errors, unsafe = [], [], []
     for i, hook in enumerate(variant_hooks(context["profile"], n), 1):
@@ -989,7 +1015,7 @@ def run_ablation(topic: str, trend: dict | None = None, profile: dict | None = N
                  hook_type: str | None = None,
                  paths: CreatorPaths | None = None) -> dict[str, tuple[ScriptOutput, dict]]:
     """Research path: the same topic/hook through all three modes, same evaluator."""
-    context = prepare_context(profile, paths)
+    context = prepare_context(profile, paths, topic)
     examples = retrieve_examples(context["retrieval_pool"], topic)
     hook = hook_type or _extract_style_params(context["profile"])["hook_type"]
     return {mode: run_mode(mode, topic, context, examples, hook, trend) for mode in MODES}
@@ -1019,7 +1045,7 @@ def scripting_agent(state: PipelineState) -> dict[str, Any]:
     try:
         profile = state.get("creator_profile") or None
         if mode in MODES:
-            context = prepare_context(profile)
+            context = prepare_context(profile, topic=topic)
             examples = retrieve_examples(context["retrieval_pool"], topic)
             hook = _extract_style_params(context["profile"])["hook_type"]
             results = [run_mode(mode, topic, context, examples, hook, research_output)]

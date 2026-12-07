@@ -179,7 +179,7 @@ def test_unsafe_script_is_rewritten_once_with_the_reason(monkeypatch, context):
 
 
 def test_variants_that_stay_unsafe_are_dropped(monkeypatch, context):
-    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None: context)
+    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None, topic=None: context)
     monkeypatch.setattr(sa, "chat_json", ScriptLLM([_scenes("Watch this nude dance.")]))
     with pytest.raises(SafetyBlocked) as e:
         sa.generate_variants("Discipline")

@@ -65,6 +65,12 @@ Flow:
                          high confidence.
   [6] Labeling           local LLM names each top cluster and explains it.
                          Never outputs numbers. Fallback: cleaned top title.
+  [7] Web check (opt.)   TREND_WEB_CHECK=1: web_search.web_check() on the
+                         shown topics (Google News PK + Wikipedia pageviews,
+                         last 7 days vs the 3 weeks before). Adds web_check /
+                         web_confirmed; never changes trend_type or ranking.
+                         On the 80 hand-labelled E1 rows it did not help
+                         (experiments/trend_e1/results/web_check_eval.md).
 
 Fallback:
   If the source's credentials are missing or the API fails, the node returns
@@ -207,6 +213,12 @@ SNAPSHOTS = bool(_env_number("SNAPSHOTS", 1))
 SNAPSHOT_DIR = Path(__file__).parent.parent / "cache" / "snapshots"
 MIN_MEASURED_MEMBERS = 2
 REQUIRE_MEASURED_GROWTH = bool(_env_number("REQUIRE_MEASURED_GROWTH", 1))
+
+# Check 5 (web_search.py): is the topic also growing outside YouTube (Google
+# News, Wikipedia pageviews)? Off by default so E1 runs stay comparable. It
+# runs on the shown top-k only and never changes trend_type or the ranking:
+# it adds trend["web_check"] and marks a topic that fails as YouTube-only.
+WEB_CHECK = bool(_env_number("WEB_CHECK", 0))
 
 TYPE_RANK = {"trend": 0, "emerging": 1, "evergreen": 2, "topic": 3}
 HIDDEN_TYPES = {"one_off_viral", "single_creator"}
@@ -358,7 +370,7 @@ def _search_video_ids(query: str, api_key: str, now: datetime,
         return cached
 
     YOUTUBE_QUOTA_USED["units"] += 100
-    response = requests.get(YOUTUBE_SEARCH_URL, params={
+    response = _yt_get(YOUTUBE_SEARCH_URL, {
         "part": "id",
         "q": query,
         "type": "video",
@@ -368,13 +380,28 @@ def _search_video_ids(query: str, api_key: str, now: datetime,
         "order": "viewCount",              # outlier score removes big-channel bias
         "maxResults": SEARCH_MAX_RESULTS,
         "key": api_key,
-    }, timeout=15)
+    })
     response.raise_for_status()
 
     ids = [item["id"]["videoId"] for item in response.json().get("items", [])
            if item.get("id", {}).get("videoId")]
     _save_cache(cache_key, ids)
     return ids
+
+
+
+def _yt_get(url: str, params: dict) -> requests.Response:
+    """GET with 3 tries for network drops, timeouts and 5xx. 4xx (quota, bad key) fail at once."""
+    for attempt in range(3):
+        try:
+            response = requests.get(url, params=params, timeout=15)
+            if getattr(response, "status_code", 200) < 500 or attempt == 2:
+                return response
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == 2:
+                raise
+        time.sleep(5 * (attempt + 1))
+    return response
 
 
 def parse_iso_duration(duration: str) -> int:
@@ -391,9 +418,9 @@ def _batched_get(url: str, ids: list[str], part: str, api_key: str) -> list[dict
     items: list[dict] = []
     for i in range(0, len(ids), 50):
         YOUTUBE_QUOTA_USED["units"] += 1
-        response = requests.get(url, params={
+        response = _yt_get(url, {
             "part": part, "id": ",".join(ids[i:i + 50]), "key": api_key,
-        }, timeout=15)
+        })
         response.raise_for_status()
         items.extend(response.json().get("items", []))
     return items
@@ -449,10 +476,10 @@ def _fetch_subscribers(channel_ids: list[str], api_key: str) -> dict[str, int | 
 def _recent_upload_ids(playlist_id: str, api_key: str) -> list[tuple[str, str]]:
     """(video_id, published_at) of a channel's latest uploads. 1 quota unit."""
     YOUTUBE_QUOTA_USED["units"] += 1
-    response = requests.get(YOUTUBE_PLAYLIST_ITEMS_URL, params={
+    response = _yt_get(YOUTUBE_PLAYLIST_ITEMS_URL, {
         "part": "contentDetails", "playlistId": playlist_id,
         "maxResults": BASELINE_UPLOADS, "key": api_key,
-    }, timeout=15)
+    })
     response.raise_for_status()
     return [(it["contentDetails"]["videoId"], it["contentDetails"].get("videoPublishedAt", ""))
             for it in response.json().get("items", []) if it.get("contentDetails", {}).get("videoId")]
@@ -1326,6 +1353,19 @@ def _collect_instagram(queries: list[str], niche: str, now: datetime, ig_config:
     return posts, None
 
 
+def add_web_checks(trends: list[dict], now: datetime) -> None:
+    """
+    Check 5 on the shown trends (labels must exist: the topic name is the query).
+    Adds trend["web_check"] = web_search.web_check(...) and
+    trend["web_confirmed"] (True / False, or None when there was no web signal).
+    """
+    from pipeline.agents import web_search   # imported here: only needed when enabled
+    for t in trends:
+        t["web_check"] = web_search.web_check(t.get("topic") or (t.get("titles") or [""])[0], now)
+        t["web_confirmed"] = t["web_check"]["passes"]
+        print(f"[ResearchAgent] Web check '{t.get('topic', '')[:40]}': {t['web_check']['reason']}")
+
+
 def run_research(profile: dict, niche: str, top_k: int = TOP_K_TRENDS,
                  now: datetime | None = None,
                  api_key: str | None = None,
@@ -1404,6 +1444,9 @@ def run_research(profile: dict, niche: str, top_k: int = TOP_K_TRENDS,
         return fail(f"No multi-creator cluster matched the creator's topics "
                     f"(creator_fit < {min_fit})", reached_api=True)
     label_trends(trends, niche)
+    if WEB_CHECK:
+        add_web_checks(trends, now)
+        stats["web_confirmed"] = sum(1 for t in trends if t["web_check"]["passes"])
     return {"trends": trends, "queries": queries, "source": SOURCE_NAMES[source],
             "error": None, "stats": stats}
 
