@@ -34,6 +34,7 @@ boot; `deploy/stop.sh` turns everything off again.
 | What | Command |
 |---|---|
 | **Turn ON** (builds the frontend, starts Ollama + backend + frontend, Tailscale HTTPS, checks) | `deploy/start.sh` |
+| **Turn ON the released version** (last `main` that passed CD) | `deploy/release.sh` |
 | **Turn OFF** (Tailscale address off, services stopped) | `deploy/stop.sh` |
 | Is everything up? | `deploy/check.sh` |
 | Logs | `journalctl --user -u viralhook-backend -f` (or `-frontend`, `-ollama`) |

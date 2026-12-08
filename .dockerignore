@@ -52,3 +52,6 @@ Thumbs.db
 
 # Product data (database, per-user workspaces) is mounted as a volume, never baked in
 data/
+
+# Product data (users, videos)
+data/
