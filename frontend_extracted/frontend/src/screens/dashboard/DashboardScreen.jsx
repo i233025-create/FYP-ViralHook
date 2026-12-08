@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Plus, Film, ArrowRight, Play, Upload, Fingerprint } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
-import { getContentHistory } from '../../services/api'
+import { getContentHistory, getSavedVideo } from '../../services/api'
 import { Btn, Badge, Card, Page, SectionTitle, EmptyState, StepChip, Tile } from '../../components/ui'
 import { CountUp, Stagger, StaggerItem } from '../../components/motion'
 
@@ -131,23 +131,33 @@ export default function DashboardScreen() {
   )
 }
 
+/** The chosen script of a draft saved before drafts kept all their scripts (only its overall score was saved). */
+const scriptFromPlan = (item) => ({
+  id: 'saved', label: 'VARIANT A', topic: item.topic || item.title, hook: item.plan.scenes[0]?.voiceover || '',
+  hookType: item.hookType, overall: item.overall, scenes: item.plan.scenes, feedback: [],
+})
+
 /**
- * Open a saved Draft where it was left: its production plan goes back into the
- * workflow (with contentId, so later steps update the same library item) and
- * the Production screen opens. State from any other video is cleared first.
+ * Open a saved Draft with everything made for it: scripts, production plan (with
+ * contentId, so later steps update the same library item) and video. Shows the
+ * video if there is one, else the plan. State from any other video is cleared first.
  */
 function useResumeDraft() {
-  const { setSelectedTopic, setSelectedVariant, setProductionPlan, setExportXML, setVideoTimeline,
-    setVideoResult, setPublishStatus, navigate } = useApp()
-  return (item) => {
-    setSelectedTopic({ topic: item.topic || item.title, niche: item.niche })
-    setSelectedVariant(null)
+  const { creatorProfile, setScriptRuns, setSelectedTopic, setSelectedVariant, setProductionPlan, setExportXML,
+    setVideoTimeline, setVideoResult, setPublishStatus, navigate } = useApp()
+  return async (item) => {
+    const video = await getSavedVideo(item.videoJobId)
+    const topic = item.topic || item.title
+    const variants = item.plan.variants?.length ? item.plan.variants : [scriptFromPlan(item)]
+    setSelectedTopic({ topic, niche: item.niche })
+    setScriptRuns((runs) => ({ ...runs, [topic]: { profile: creatorProfile, variants, failed: false } }))
+    setSelectedVariant(variants.find((v) => v.id === item.plan.variantId) || variants[0])
     setExportXML(null)
-    setVideoTimeline(null)
-    setVideoResult(null)
+    setVideoTimeline(video?.timeline || null)
+    setVideoResult(video)
     setPublishStatus(null)
     setProductionPlan({ ...item.plan, title: item.plan.title || item.title, contentId: item.id })
-    navigate('production')
+    navigate(video ? 'video-gen' : 'production')
   }
 }
 
@@ -172,6 +182,7 @@ export function ContentRow({ item }) {
         <span className="block truncate text-[17px] font-bold">{item.title}</span>
         <span className="mt-1 block truncate font-mono text-[13px]">{[item.date, item.niche, views && `${views} views`].filter(Boolean).join(' · ')}</span>
       </div>
+      {draft && item.videoJobId && <Badge color="ok" size="md">Video ready</Badge>}
       <Badge color={STATUS_TONE[item.status] || 'muted'} size="md">{item.status}</Badge>
     </Row>
   )

@@ -3,9 +3,9 @@
 import { useState, useEffect } from 'react'
 import { RotateCcw, Edit2, AlertTriangle, ArrowRight, ArrowLeft, Check, X, PenLine } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
-import { generateScripts, buildProductionPlan, USE_REAL_BACKEND } from '../../services/api'
+import { generateScripts, buildProductionPlan, updateContent, USE_REAL_BACKEND } from '../../services/api'
 import {
-  Btn, Card, Badge, ScoreBar, Page, PageHero, ActionBar, Alert, Modal, Textarea,
+  Btn, Card, Badge, ScoreBar, Page, PageHero, ActionBar, Alert, Modal, Textarea, Segmented,
   SegmentTag, InfoTip,
 } from '../../components/ui'
 import JobProgress from '../../components/JobProgress'
@@ -32,6 +32,14 @@ const HOW = {
 }
 
 // languageOk: the script's English share is close to the creator's own (server LANGUAGE_TOLERANCE)
+// How much the writer knows about the creator (scripting_agent.py MODES), to compare scripts
+const MODES = [
+  { value: 'full_pipeline', label: 'Full pipeline', lead: 'your profile, your past videos, and rewrites until it scores well' },
+  { value: 'retrieval_only', label: 'Retrieval only', lead: 'your profile and past videos, without the score-based rewrites' },
+  { value: 'no_history', label: 'No history', lead: 'the topic only, knowing nothing about you' },
+]
+/** A script's mode (older drafts did not save it). */
+const modeOf = (v) => v?.mode || 'full_pipeline'
 const unsourced = (v) => v.facts?.check?.unverified?.length > 0
 /** True if a variant is good enough to use as it is. */
 const passed = (v) => v.overall != null && v.overall >= PASS && v.languageOk !== false && !unsourced(v)
@@ -104,7 +112,10 @@ export default function ScriptScreen() {
   const [stepDetail, setStepDetail] = useState('')
   const [variants, setVariants] = useState(saved?.variants || [])
   const [selected, setSelected] = useState(
-    saved ? saved.variants.find((v) => v === selectedVariant) || [...saved.variants].sort(byBest)[0] || null : null)
+    saved ? saved.variants.find((v) => v === selectedVariant) || saved.variants.filter((v) => modeOf(v) === 'full_pipeline').sort(byBest)[0] || saved.variants[0] || null : null)
+  const [mode, setMode] = useState(modeOf(selected))
+  const shown = variants.filter((v) => modeOf(v) === mode)   // `variants` holds the scripts of every mode
+  const modeInfo = MODES.find((m) => m.value === mode)
   const [editTarget, setEditTarget] = useState(null)
   const [editedHook, setEditedHook] = useState('')
   const [buildingPlan, setBuildingPlan] = useState(false)
@@ -113,15 +124,21 @@ export default function ScriptScreen() {
 
   useEffect(() => { if (!saved) runGeneration() }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Write three new scripts and follow the progress.
+  // Show the scripts of another mode (written on request).
+  const switchMode = (m) => {
+    setMode(m)
+    setSelected(variants.filter((v) => modeOf(v) === m).sort(byBest)[0] || null)
+  }
+
+  // Write three new scripts in the current mode and follow the progress.
   const runGeneration = async () => {
     setPhase('generating')
     setStep(0)
     setStepDetail('')
     setSelected(null)
-    setVariants([])
+    const others = variants.filter((v) => modeOf(v) !== mode)
     try {
-      const { failed, variants: v } = await generateScripts({
+      const { failed, variants: fresh } = await generateScripts({
         topic: selectedTopic?.topic,
         // Research card → scripting context (why it trends, angle, real evidence).
         // Own ideas have no research behind them, so no trend is sent.
@@ -131,15 +148,24 @@ export default function ScriptScreen() {
           evidence: selectedTopic.evidence,
         } : null,
         creatorProfile,
+        mode,
         onStep: (s) => { setStep(s.id - 1); setStepDetail(s.detail || '') },
       })
+      const v = [...others, ...fresh]
+      const below = failed && mode === 'full_pipeline'   // the comparison modes are shown whatever they score
       setVariants(v)
-      keepRun(v, failed)
+      keepRun(v, below)
+      // This topic is already a draft: save the comparison scripts with it. Its own script
+      // (and video) must stay, so regenerating that mode does not change the draft.
+      if (productionPlan?.contentId && productionPlan.title === topicKey && modeOf(selectedVariant) !== mode) {
+        const { contentId, ...plan } = { ...productionPlan, variants: v }
+        setProductionPlan({ ...plan, contentId })
+        updateContent(contentId, { plan })
+      }
       // Start on the best-scoring variant; the creator can switch freely
-      setSelected([...v].sort(byBest)[0] || null)
-      setPhase(failed ? 'failed' : 'results')
+      setSelected([...fresh].sort(byBest)[0] || null)
+      setPhase(below ? 'failed' : 'results')
     } catch (err) {
-      setVariants([])
       setPhase('error')
       setErrorMsg(err?.message || 'Script generation failed. Check that the backend server is running.')
     }
@@ -154,7 +180,7 @@ export default function ScriptScreen() {
     setPlanError('')
     try {
       // Saves the script as a Draft in the library (plan.contentId)
-      const { plan } = await buildProductionPlan(selected, { niche: creatorProfile?.niche || '' })
+      const { plan } = await buildProductionPlan(selected, { niche: creatorProfile?.niche || '', variants })
       setSelectedVariant(selected)
       setProductionPlan(plan)
       // a new script starts clean, not with the previous script's video
@@ -205,7 +231,9 @@ export default function ScriptScreen() {
           <Alert type="error">{errorMsg}</Alert>
           <div className="flex gap-2">
             <Btn icon={RotateCcw} onClick={runGeneration}>Try again</Btn>
-            <Btn variant="ghost" icon={ArrowLeft} onClick={() => navigate('topic-select')}>Change topic</Btn>
+            {variants.length > 0
+              ? <Btn variant="ghost" icon={ArrowLeft} onClick={() => { switchMode(modeOf(variants[0])); setPhase('results') }}>Back to scripts</Btn>
+              : <Btn variant="ghost" icon={ArrowLeft} onClick={() => navigate('topic-select')}>Change topic</Btn>}
           </div>
         </div>
       </Page>
@@ -247,19 +275,31 @@ export default function ScriptScreen() {
   }
 
   // ── Results ─────────────────────────────────────────────────────────────────
-  const topPickId = [...variants].sort(byBest)[0]?.id
+  const topPickId = [...shown].sort(byBest)[0]?.id
   const totalDuration = selected?.scenes?.length ? selected.scenes[selected.scenes.length - 1].endTime || '0:30' : '0:30'
   const [hookA, hookB] = splitHook(unquote(selected?.hook || ''))
 
   return (
     <Page art="script">
       {hero(
-        <>{variants.length} scripts written in your own voice for “{selectedTopic?.topic}”. Every score below is measured — hover the info icons to see how.</>,
+        <>Scripts for “{selectedTopic?.topic}”. Every score below is measured — hover the info icons to see how.</>,
+      )}
+
+      {/* Same topic, hooks and scoring; only what the writer knows about the creator changes */}
+      <div className="mb-7 flex flex-wrap items-center gap-x-5 gap-y-2">
+        <Segmented label="How much the writer knows about you" options={MODES} value={mode} onChange={switchMode} />
+        <p className="text-[15px]">Written from {modeInfo.lead}.</p>
+      </div>
+      {shown.length === 0 && (
+        <Card className="max-w-2xl p-6">
+          <p className="text-[16px]">No {modeInfo.label.toLowerCase()} scripts for this topic yet. Writing them takes a few minutes and uses one script credit.</p>
+          <Btn className="mt-5" icon={PenLine} onClick={runGeneration}>Write them</Btn>
+        </Card>
       )}
 
       {/* Variant tabs */}
       <Stagger role="tablist" aria-label="Script variants" className="grid gap-5 sm:grid-cols-3">
-        {variants.map((v) => {
+        {shown.map((v) => {
           const on = selected?.id === v.id
           const ok = passed(v)
           return (
@@ -327,7 +367,7 @@ export default function ScriptScreen() {
               ))}
             </ul>
           )}
-          {!selected.feedback?.length && passed(selected) && (
+          {!selected.feedback?.length && passed(selected) && selected.evaluatorScores && (
             <p className="mt-7 flex items-center gap-2 text-[16px]">
               <Check size={17} strokeWidth={3} /> No issues found by the evaluator.
             </p>
@@ -362,7 +402,7 @@ export default function ScriptScreen() {
       {planError && <Alert type="error" className="mt-6">{planError}</Alert>}
 
       <ActionBar actions={<>
-        <Btn variant="secondary" icon={RotateCcw} onClick={runGeneration}>Regenerate</Btn>
+        {shown.length > 0 && <Btn variant="secondary" icon={RotateCcw} onClick={runGeneration}>Regenerate</Btn>}
         <Btn size="lg" onClick={proceed} loading={buildingPlan} disabled={!selected} iconRight={ArrowRight}>
           {buildingPlan ? 'Building plan…' : 'Continue to plan'}
         </Btn>

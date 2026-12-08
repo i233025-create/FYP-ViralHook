@@ -38,6 +38,7 @@ import hashlib
 import json
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -45,7 +46,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -141,8 +142,9 @@ def _script_to_variant(script, metadata: dict, topic: str, index: int) -> dict:
     scenes_raw = s.get("scenes", [])
     scenes = [_scene_to_frontend(sc, i, len(scenes_raw)) for i, sc in enumerate(scenes_raw)]
     scores = metadata.get("evaluator_scores") or {}
+    mode = metadata.get("mode", "full_pipeline")
     return {
-        "id": f"sv_{index + 1}",
+        "id": f"sv_{index + 1}" if mode == "full_pipeline" else f"{mode}_{index + 1}",
         "label": f"VARIANT {chr(ord('A') + index)}",
         "topic": topic,
         "hook": scenes[0]["voiceover"] if scenes else "",
@@ -156,7 +158,7 @@ def _script_to_variant(script, metadata: dict, topic: str, index: int) -> dict:
         "overall":            _score_pct(scores, "overall"),
         "languageOk":         scores.get("language_ok", True),
         "scenes": scenes,
-        "mode": metadata.get("mode", "full_pipeline"),
+        "mode": mode,
         "regenTriggered": metadata.get("regen_triggered", False),
         "evaluatorScores": scores,
         "feedback": scores.get("feedback", []),
@@ -244,6 +246,8 @@ class ScriptRequest(BaseModel):
     topic: str
     niche: Optional[str] = "Tech"
     trend: Optional[dict] = None   # research topic card: why_trending, suggested_angle, evidence
+    # how much the writer knows about the creator (scripting_agent.MODES)
+    mode: Literal["full_pipeline", "retrieval_only", "no_history"] = "full_pipeline"
 
 class ExportXMLRequest(BaseModel):
     """Request body of the Premiere XML export."""
@@ -780,8 +784,8 @@ def _generate_scripts(body: ScriptRequest, ws: Workspace, meter: Meter, on_progr
     `trend` is an optional research topic card (why_trending, suggested_angle,
     evidence) that gives the writer trend context.
 
-    The A/B/C ablation (no_history vs retrieval_only vs full_pipeline) is a
-    research experiment and lives in pipeline/test_scripting_comparison.py.
+    `mode` "retrieval_only" or "no_history" writes the same variants with less
+    knowledge of the creator, for comparison. Facts, safety and scoring stay the same.
     """
     from pipeline.agents.scripting_agent import REGEN_THRESHOLD
     from pipeline.graph import run_content_graph
@@ -798,7 +802,7 @@ def _generate_scripts(body: ScriptRequest, ws: Workspace, meter: Meter, on_progr
     _guard_text("\n".join(str(x) for x in (body.topic, trend.get("title"), trend.get("suggested_angle")) if x))
     try:
         results = run_content_graph(creator_profile, body.topic, body.trend, niche=body.niche or "",
-                                    paths=ws.creator, on_progress=on_progress)["scripts"]
+                                    paths=ws.creator, on_progress=on_progress, mode=body.mode)["scripts"]
     except SafetyBlocked as e:
         raise HTTPException(status_code=422, detail=str(e))
     except LocalLLMError as e:
@@ -1045,6 +1049,10 @@ def assets_match(body: AssetMatchRequest, ws: Workspace = Depends(current_worksp
 # Video Agent as a subprocess in that interpreter (like Module 1 / 2 above);
 # unset, it runs in-process as before.
 VIDEO_PYTHON = os.getenv("VIDEO_PYTHON", "").strip()
+# Wan moves two 10 GB models between RAM and GPU for every clip. Without these, freed
+# RAM stays with the process and grows until Linux kills the render (30 GB PC).
+VIDEO_MEMORY_ENV = {"MALLOC_MMAP_THRESHOLD_": "1048576", "MALLOC_TRIM_THRESHOLD_": "1048576",
+                    "MALLOC_ARENA_MAX": "2"}
 _VIDEO_STEP = re.compile(r"\[VideoAgent\] (\d+)/\d+ (.*)")
 
 
@@ -1070,7 +1078,7 @@ def _video_subprocess(job_id: str, ws: Workspace, payload: dict):
     job_file = out_dir / "job.json"
     job_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
-    env = {**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", **ws.subprocess_env()}
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", **VIDEO_MEMORY_ENV, **ws.subprocess_env()}
     proc = subprocess.Popen([VIDEO_PYTHON, "-u", "-m", "pipeline.agents.video_agent", "--job", str(job_file)],
                             cwd=str(ROOT), env=env, text=True, encoding="utf-8", errors="replace",
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -1086,7 +1094,9 @@ def _video_subprocess(job_id: str, ws: Workspace, payload: dict):
             label = STEPS[n - 1]
             detail = rest[len(label):].strip() if rest.startswith(label) else rest
             _update_job(job_id, step=n, stepLabel=label, detail=detail)
-    if proc.wait() != 0:
+    if proc.wait() == -signal.SIGKILL:
+        raise RuntimeError("The PC ran out of memory during the render. Close other programs on it and try again.")
+    if proc.returncode != 0:
         raise RuntimeError("Video render failed:\n" + "\n".join(log[-8:]))
     result = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
     result["timeline"] = Timeline.load(result["timeline_path"])
@@ -1274,10 +1284,24 @@ def video_visual_options(body: VisualOptionsRequest, ws: Workspace = Depends(cur
     }
 
 
+def _saved_video_job(ws: Workspace, job_id: str) -> dict:
+    """A finished render read from the user's folder ({} if none): jobs in memory are lost on a restart."""
+    from pipeline.video.timeline import Timeline, to_frontend
+
+    folder = child_dir(ws.videos_dir, job_id)
+    if folder is None or not all((folder / f).is_file() for f in ("final.mp4", "timeline.json", "evaluation.json")):
+        return {}
+    evaluation = json.loads((folder / "evaluation.json").read_text(encoding="utf-8"))
+    return {"jobId": job_id, "status": "done", "mode": evaluation.get("mode", "personalised"),
+            "videoPath": str(folder / "final.mp4"), "evaluation": evaluation, "safety": evaluation.get("safety"),
+            "timeline": to_frontend(Timeline.load(folder / "timeline.json"))}
+
+
 @app.get("/video/status/{job_id}")
-def video_status(job_id: str, user: User = Depends(auth.get_current_user)):
+def video_status(job_id: str, user: User = Depends(auth.get_current_user),
+                 ws: Workspace = Depends(current_workspace)):
     """Progress while running; timeline + evaluation + videoUrl once done."""
-    job = _owned(_video_jobs, _video_lock, job_id, user)
+    job = _owned(_video_jobs, _video_lock, job_id, user) or _saved_video_job(ws, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Unknown video job.")
     job.pop("videoPath", None)
@@ -1288,9 +1312,11 @@ def video_status(job_id: str, user: User = Depends(auth.get_current_user)):
 
 
 @app.get("/video/file/{job_id}")
-def video_file(job_id: str, user: User = Depends(auth.get_current_user)):
+def video_file(job_id: str, user: User = Depends(auth.get_current_user),
+               ws: Workspace = Depends(current_workspace)):
     """Serve a finished video to its owner."""
-    path = _owned(_video_jobs, _video_lock, job_id, user).get("videoPath")
+    job = _owned(_video_jobs, _video_lock, job_id, user) or _saved_video_job(ws, job_id)
+    path = job.get("videoPath")
     if not path or not Path(path).exists():
         raise HTTPException(status_code=404, detail="Video not ready.")
     return FileResponse(path, media_type="video/mp4", filename=f"viralhook_{job_id}.mp4")
