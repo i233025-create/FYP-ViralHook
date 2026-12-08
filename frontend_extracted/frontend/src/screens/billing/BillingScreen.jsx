@@ -1,3 +1,5 @@
+// Plan & billing: the current plan, usage this period, recent activity, and cancelling
+// or resuming the subscription.
 import { useEffect, useState } from 'react'
 import { FileText, Clapperboard, Radar, ArrowRight, CalendarClock, Receipt, FlaskConical } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -11,9 +13,12 @@ const METERS = [
   ['render', 'Video renders', Clapperboard],
   ['research', 'Research runs', Radar],
 ]
+/** ISO date → "8 Dec 2026". */
 const date = (iso) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
+/** ISO date → day and time. */
 const when = (iso) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
+/** The plan & billing screen. */
 export default function BillingScreen() {
   const { billing, refreshBilling, navigate } = useApp()
   const [events, setEvents] = useState([])
@@ -30,6 +35,7 @@ export default function BillingScreen() {
   const { plan, usage, period, subscription, demoPayments } = billing
   const price = plan.prices.PKR[subscription?.interval || 'month']
 
+  // Run a subscription action, then reload the plan.
   const run = async (fn) => {
     setBusy(true); setError('')
     try { await fn(); await refreshBilling() } catch (e) { setError(e.message) } finally { setBusy(false); setConfirmCancel(false) }

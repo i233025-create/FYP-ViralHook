@@ -1,9 +1,11 @@
+// Step 1, confirm: choose one of the found topics or type another, then write scripts.
 import { useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, Plus, X, Lightbulb } from 'lucide-react'
+import { ArrowRight, Check, Plus, X, Lightbulb } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { Btn, Badge, Page, PageHero, ActionBar, Input, EmptyState, Card } from '../../components/ui'
 import { Stagger, StaggerItem } from '../../components/motion'
 
+/** The topic choice screen. */
 export default function TopicSelectScreen() {
   const { selectedTopic, setSelectedTopic, trendingTopics, navigate } = useApp()
   // Real research topics; or just the own idea when coming from that path
@@ -12,12 +14,15 @@ export default function TopicSelectScreen() {
   const [useOwn, setUseOwn] = useState(false)
   const [ownText, setOwnText] = useState('')
 
+  // Select or unselect a topic.
   const toggle = (t) => setPicked((prev) => (prev?.id === t.id ? null : t))
+  // Use the typed topic.
   const pickOwn = () => {
     if (!ownText.trim()) return
     setPicked({ id: 'own_' + Date.now(), topic: ownText.trim(), trendScore: null, creatorFit: null, isOwn: true })
     setUseOwn(false)
   }
+  // Continue to the scripts with the chosen topic.
   const proceed = () => {
     if (!picked) return
     setSelectedTopic(picked)
@@ -27,10 +32,6 @@ export default function TopicSelectScreen() {
 
   return (
     <Page art="topics">
-      <button type="button" onClick={() => navigate('ideation')}
-        className="mb-6 inline-flex items-center gap-1.5 text-[15px] font-semibold underline-offset-4 hover:underline">
-        <ArrowLeft size={16} /> Back to ideation
-      </button>
       <PageHero
         step="01"
         label="Ideation"
@@ -105,6 +106,7 @@ export default function TopicSelectScreen() {
   )
 }
 
+/** One score of a topic. */
 function Metric({ label, value }) {
   return (
     <div>

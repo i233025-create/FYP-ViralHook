@@ -1,3 +1,5 @@
+// The frame around every signed-in screen: black header with the five workflow steps,
+// account menu, navigation drawer, verify-email banner and paywall.
 import { useEffect, useRef, useState } from 'react'
 import {
   Menu, X, Check, Lock, LayoutDashboard, FolderOpen, CalendarClock, Settings, LogOut, CreditCard, Sparkles, Upload, Fingerprint,
@@ -10,6 +12,7 @@ import { AnimatePresence, EASE, motion } from './motion'
 import PaywallModal from './PaywallModal'
 import { WORKFLOW, workflowState } from './shell/workflow'
 
+/** Join class names, skipping empty ones. */
 const cx = (...c) => c.filter(Boolean).join(' ')
 
 // Screens drawn without the app chrome (they have their own full-screen layout)
@@ -17,6 +20,7 @@ const BARE = ['boot', 'landing', 'auth', 'auth-signup', 'verify-email', 'reset-p
 // Onboarding: header with logo + account only (no workflow yet)
 const ONBOARDING = ['creator-type', 'onboarding-new', 'onboarding-experienced']
 
+/** Header, menu and banners around a screen; some screens are shown without them. */
 export default function AppShell({ children }) {
   const app = useApp()
   const { screen, user } = app
@@ -72,8 +76,9 @@ export default function AppShell({ children }) {
   )
 }
 
-// ── Workflow progress: a film strip of the five steps ─────────────────────────
+// ── Workflow progress ─────────────────────────────────────────────────────────
 
+/** The five workflow steps as a film strip. */
 function FilmStrip({ steps, navigate }) {
   return (
     <nav aria-label="Video workflow" className="mx-auto max-w-[90rem] px-3 pb-4 sm:px-8">
@@ -86,6 +91,7 @@ function FilmStrip({ steps, navigate }) {
   )
 }
 
+/** One workflow step in the film strip. */
 function Frame({ step: s, onClick }) {
   const state = s.current ? 'NOW' : s.done ? 'DONE' : null
   return (
@@ -107,10 +113,12 @@ function Frame({ step: s, onClick }) {
 
 // ── Account menu ──────────────────────────────────────────────────────────────
 
+/** "Hamza Bhatti" → "HB". */
 function initials(name = '') {
   return name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || 'U'
 }
 
+/** Round avatar button with the account menu. */
 function UserMenu({ user, onLogout, navigate }) {
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
@@ -123,6 +131,7 @@ function UserMenu({ user, onLogout, navigate }) {
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc) }
   }, [open])
   if (!user) return null
+  // Close the menu and open a screen.
   const go = (target) => { setOpen(false); navigate(target) }
   return (
     <div className="relative" ref={ref}>
@@ -149,6 +158,7 @@ function UserMenu({ user, onLogout, navigate }) {
   )
 }
 
+/** One row of the account menu. */
 function MenuItem({ icon: Icon, children, onClick, disabled, hint }) {
   return (
     <button type="button" role="menuitem" onClick={onClick} disabled={disabled}
@@ -162,6 +172,7 @@ function MenuItem({ icon: Icon, children, onClick, disabled, hint }) {
 
 // ── Navigation drawer (opens from the ☰ button) ───────────────────────────────
 
+/** Side menu with every screen, the credits meter and sign out. */
 function NavDrawer({ onClose, steps, app }) {
   const closeRef = useRef(null)
   useEffect(() => {
@@ -174,6 +185,7 @@ function NavDrawer({ onClose, steps, app }) {
   }, [onClose])
 
   const { creatorProfile, screen, navigate, logout, user } = app
+  // Close the menu and open a screen.
   const go = (target) => { navigate(target); onClose() }
 
   return (
@@ -233,6 +245,7 @@ function NavDrawer({ onClose, steps, app }) {
   )
 }
 
+/** One row of the side menu. */
 function DrawerItem({ icon: Icon, number, children, active, done, disabled, hint, onClick }) {
   return (
     <button type="button" onClick={onClick} disabled={disabled} aria-current={active ? 'page' : undefined}
@@ -252,6 +265,7 @@ function DrawerItem({ icon: Icon, number, children, active, done, disabled, hint
 
 // ── Plan pill (header) and credits meter (drawer) ────────────────────────────
 
+/** The user's plan in the header; opens pricing or billing. */
 function PlanPill({ billing, navigate }) {
   if (!billing) return null
   const free = billing.plan.id === 'free'
@@ -263,6 +277,7 @@ function PlanPill({ billing, navigate }) {
   )
 }
 
+/** Scripts and renders used this month. */
 function CreditsMeter({ billing, onUpgrade }) {
   if (!billing) return null
   const rows = [['script', 'Scripts'], ['render', 'Renders']]
@@ -295,8 +310,10 @@ function CreditsMeter({ billing, onUpgrade }) {
 
 // ── Soft email verification banner ────────────────────────────────────────────
 
+/** Asks the user to verify their email and can resend the link. */
 function VerifyBanner({ email }) {
   const [state, setState] = useState('idle') // idle | sending | sent | error
+  // Send the verification email again.
   const resend = async () => {
     setState('sending')
     try {

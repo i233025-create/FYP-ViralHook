@@ -14,10 +14,14 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, Info } from 'lucide-react'
 import { EASE, motion } from './motion'
 
+/** Join class names, skipping empty ones. */
 const cx = (...c) => c.filter(Boolean).join(' ')
+/** 75 → "01:15". */
 const mmss = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+/** 75 → "1m 15s". */
 const short = (s) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`)
 
+/** Progress card of a long job: steps, time taken, and an error with a retry button. */
 export default function JobProgress({ icon: Icon, title, steps, currentStep, detail, hint, error, action, className = '' }) {
   const started = useRef(Date.now())
   const stepStarts = useRef({})          // step index → ms when it became active
@@ -35,6 +39,7 @@ export default function JobProgress({ icon: Icon, title, steps, currentStep, det
 
   const elapsed = Math.max(0, Math.round((now - started.current) / 1000))
   const pct = Math.min(97, Math.round(((current + 0.5) / steps.length) * 100))
+  // How long a finished step took.
   const tookFor = (i) => {
     const a = stepStarts.current[i]
     const b = stepStarts.current[i + 1]

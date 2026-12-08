@@ -1,6 +1,7 @@
 // ViralHook logo: the hook mark (from ui_demo) + a Bebas Neue wordmark.
 import { useId } from 'react'
 
+/** The hook symbol without the name. */
 export function LogoMark({ className = 'h-8 w-auto text-vh-accent', title = 'ViralHook' }) {
   const maskId = `vh-logo-${useId().replace(/:/g, '')}`
   return (

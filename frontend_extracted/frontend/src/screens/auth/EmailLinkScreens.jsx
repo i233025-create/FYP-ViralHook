@@ -1,3 +1,5 @@
+// Screens opened from email links (verify email, reset password), plus the loading
+// screen shown while the session is checked.
 import { useEffect, useRef, useState } from 'react'
 import { MailCheck, KeyRound } from 'lucide-react'
 import { LogoMark } from '../../components/brand/Logo'
@@ -15,6 +17,7 @@ function clearLinkFromUrl() {
   window.history.replaceState(null, '', '/')
 }
 
+/** Card layout shared by these screens. */
 function Shell({ icon: Icon, title, chip, children }) {
   return (
     <AuthFrame chip={chip}>
@@ -29,6 +32,7 @@ function Shell({ icon: Icon, title, chip, children }) {
   )
 }
 
+/** Verifies the email with the token from the link. */
 export function VerifyEmailScreen() {
   const { linkToken, enterApp, navigate, setUser } = useApp()
   const [state, setState] = useState('working') // working | done | failed
@@ -44,6 +48,7 @@ export function VerifyEmailScreen() {
       .finally(clearLinkFromUrl)
   }, [linkToken, setUser])
 
+  // Continue into the app, or to sign in.
   const proceed = async () => {
     const user = await getCurrentUser().catch(() => null)
     if (user) await enterApp(user)
@@ -64,6 +69,7 @@ export function VerifyEmailScreen() {
   )
 }
 
+/** Sets a new password with the token from the link. */
 export function ResetPasswordScreen() {
   const { linkToken, navigate, setAuthNotice } = useApp()
   const [password, setPassword] = useState('')
@@ -71,6 +77,7 @@ export function ResetPasswordScreen() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
+  // Save the new password.
   const submit = async (e) => {
     e.preventDefault()
     setError('')
@@ -110,6 +117,7 @@ export function ResetPasswordScreen() {
   )
 }
 
+/** Shown while the app checks for an existing session. */
 export function BootScreen() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-6 px-6" role="status" aria-live="polite">

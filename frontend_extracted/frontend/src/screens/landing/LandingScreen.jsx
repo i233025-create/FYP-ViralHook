@@ -1,3 +1,4 @@
+// Public landing page: what ViralHook does, how the agents work together, and sign-up.
 import {
   ArrowRight, Gauge, ShieldCheck, Sparkles, Upload, Database, TrendingUp, PenLine, CircleCheck, Video, Send, Clock,
   Heart, MessageCircle,
@@ -41,6 +42,7 @@ const PROMISES = [
   [Sparkles, 'Your voice, not a template', 'Scripts are written from your real transcripts, not generic AI copy.'],
 ]
 
+/** The landing page. */
 export default function LandingScreen() {
   const { navigate } = useApp()
   return (
@@ -49,7 +51,7 @@ export default function LandingScreen() {
 
       <div className="relative isolate overflow-hidden">
         <PageDecor kind="landing" />
-        <div className="mx-auto max-w-page px-4 pb-48 pt-10 sm:px-8 sm:pt-14">
+        <div className="mx-auto max-w-page px-4 pb-band pt-10 sm:px-8 sm:pt-14">
 
           {/* hero: the poster's clapperboard */}
           <section className="on-dark overflow-hidden rounded-2xl bg-vh-night shadow-accent">
@@ -149,6 +151,7 @@ export default function LandingScreen() {
   )
 }
 
+/** One small step card. */
 function SmallStep({ icon: Icon, kicker, title }) {
   return (
     <div className="flex items-center gap-4 rounded-2xl border-2 border-vh-night bg-white px-5 py-4">

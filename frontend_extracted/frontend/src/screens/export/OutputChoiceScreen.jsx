@@ -1,8 +1,10 @@
+// Output choice: export to Premiere Pro (XML), or let the Video Agent make the video.
 import { FileCode, Clock, FileVideo, Layers, Wand2, Pencil, Images } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { Page, PageHero, Badge } from '../../components/ui'
 import { OptionCard, OptionGrid, PhonePreview, TimelinePreview } from '../../components/previews'
 
+/** The output choice screen. */
 export default function OutputChoiceScreen() {
   const { navigate, selectedTopic, productionPlan } = useApp()
   const scenes = productionPlan?.scenes || []

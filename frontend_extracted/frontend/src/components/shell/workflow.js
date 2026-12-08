@@ -38,4 +38,5 @@ export function workflowState(screen, app) {
   }))
 }
 
+/** Index of the workflow step a screen belongs to (-1 if none). */
 export const currentStepOf = (screen) => WORKFLOW.findIndex((s) => s.screens.includes(screen))

@@ -1,3 +1,5 @@
+// Studio (home): the creator's numbers, style profile and recent content. Drafts can be
+// opened again from here and from the library.
 import { useEffect, useState } from 'react'
 import { Plus, Film, ArrowRight, Play, Upload, Fingerprint } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -7,6 +9,7 @@ import { CountUp, Stagger, StaggerItem } from '../../components/motion'
 
 const STATUS_TONE = { Published: 'ok', Scheduled: 'info', Draft: 'muted', Processing: 'warn', Failed: 'bad' }
 
+/** The studio screen. */
 export default function DashboardScreen() {
   const { creatorProfile, user, navigate } = useApp()
   const [history, setHistory] = useState([])

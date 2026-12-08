@@ -32,6 +32,7 @@ import {
   MOCK_CONTENT_HISTORY,
 } from '../data/mockData'
 
+/** Wait this many milliseconds. */
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 const PROFILE_POLL_MS = 2000
 
@@ -64,10 +65,12 @@ function detailMessage(detail) {
 
 // The app shell registers what to do when a session can't be renewed.
 let onSessionExpired = () => {}
+/** Set what happens when the session can't be renewed. */
 export function setSessionExpiredHandler(fn) { onSessionExpired = fn }
 
 // Several requests may get a 401 at once; they share one refresh call.
 let refreshing = null
+/** Renew the session; requests at the same time share one renewal. */
 function refreshSession() {
   refreshing ||= fetch(`${API_BASE}/auth/refresh`, { method: 'POST', credentials: 'include' })
     .then((r) => r.ok)
@@ -112,7 +115,44 @@ async function request(path, { method = 'GET', json, form, retry = true } = {}) 
   return res.status === 204 ? null : res.json()
 }
 
+/** POST JSON to the API. */
 const apiFetch = (path, body) => request(path, { method: 'POST', json: body })
+
+const JOB_POLL_MS = 1500
+const MAX_OFFLINE_MS = 60000
+
+/**
+ * request() that rides out a short connection loss (Wi-Fi reconnecting, backend
+ * restarting): retries while the server can't be reached, up to maxMs. Only for
+ * calls that are safe to repeat.
+ */
+async function steadyRequest(path, options, maxMs = MAX_OFFLINE_MS) {
+  const giveUpAt = Date.now() + maxMs
+  for (;;) {
+    try {
+      return await request(path, options)
+    } catch (err) {
+      const unreachable = err.status === 0 || err.status >= 500   // the dev proxy answers 500 when the backend is down
+      if (!unreachable || Date.now() > giveUpAt) throw err
+      await delay(JOB_POLL_MS)
+    }
+  }
+}
+
+/**
+ * Start a background job (POST → { jobId }) and wait for its result on
+ * GET /jobs/{jobId}. Starting twice is safe: the backend joins a running job.
+ */
+async function runJob(startPath, body, onProgress) {
+  const { jobId } = await steadyRequest(startPath, { method: 'POST', json: body }, 5000)
+  for (;;) {
+    await delay(JOB_POLL_MS)
+    const job = await steadyRequest(`/jobs/${jobId}`)
+    if (job.step && onProgress) onProgress({ id: job.step, detail: job.detail })
+    if (job.status === 'done') return job.result
+    if (job.status === 'error') throw new ApiError(detailMessage(job.error) || 'Something went wrong.', job.httpStatus)
+  }
+}
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -163,9 +203,13 @@ export async function getCurrentUser() {
   }
 }
 
+/** Verify the email with the token from the link. */
 export const verifyEmail = (token) => request('/auth/verify-email', { method: 'POST', json: { token } })
+/** Send the verification email again. */
 export const resendVerification = () => request('/auth/resend-verification', { method: 'POST' })
+/** Email a password reset link. */
 export const requestPasswordReset = (email) => request('/auth/forgot-password', { method: 'POST', json: { email } })
+/** Set a new password with the token from the link. */
 export const resetPassword = (token, password) =>
   request('/auth/reset-password', { method: 'POST', json: { token, password } })
 
@@ -203,18 +247,19 @@ export async function createNewCreatorProfile(formData) {
  * runs Module 1 (text RAG) + Module 2 (multimodal) and builds the REAL profile.
  * onStep({ id, label, detail }) fires on every progress change.
  */
-export async function processCreatorVideos({ files = [], handle, niche, onStep }) {
+export async function processCreatorVideos({ files = [], handle, niche, mode = 'replace', onStep }) {
   if (USE_REAL_BACKEND) {
     const form = new FormData()
     files.forEach((f) => form.append('files', f, f.name))
     form.append('handle', handle || '')
     form.append('niche', niche || '')
+    form.append('mode', mode)
 
     const { jobId } = await request('/onboarding/upload', { method: 'POST', form })
 
     for (;;) {
       await delay(PROFILE_POLL_MS)
-      const job = await request(`/onboarding/status/${jobId}`)
+      const job = await steadyRequest(`/onboarding/status/${jobId}`)
       if (onStep) onStep({ id: job.step, label: job.stepLabel, detail: job.detail })
       if (job.status === 'error') throw new Error(job.error || 'Profile extraction failed')
       if (job.status === 'done') break
@@ -241,7 +286,7 @@ export async function processCreatorVideos({ files = [], handle, niche, onStep }
 // ── Research / Trends ─────────────────────────────────────────────────────────
 
 /**
- * POST /research/trends
+ * POST /research/start → poll GET /jobs/{jobId}
  * Returns: { topics }
  */
 export async function fetchTrendingTopics({ niche, onStep }) {
@@ -253,12 +298,12 @@ export async function fetchTrendingTopics({ niche, onStep }) {
   ]
 
   if (USE_REAL_BACKEND) {
-    // Emit steps manually while the real call runs (backend is synchronous)
+    // Emit steps manually while the real call runs (the job reports no progress)
     for (let i = 0; i < steps.length - 1; i++) {
       if (onStep) onStep(steps[i])
       await delay(400)
     }
-    const data = await apiFetch('/research/trends', { niche: niche || 'Tech' })
+    const data = await runJob('/research/start', { niche: niche || 'Tech' })
     if (onStep) onStep(steps[steps.length - 1])
     return data  // { topics: [...] }
   }
@@ -273,27 +318,21 @@ export async function fetchTrendingTopics({ niche, onStep }) {
 // ── Script Generation ─────────────────────────────────────────────────────────
 
 /**
- * POST /script/generate
+ * POST /script/start → poll GET /jobs/{jobId}
  * Returns: { variants } | { failed: true, variants }
  */
 export async function generateScripts({ topic, trend = null, creatorProfile, forceFail = false, onStep }) {
   const steps = [
-    { id: 1, label: 'Retrieving creator context' },
-    { id: 2, label: 'Generating script variants' },
-    { id: 3, label: 'Evaluating hooks' },
-    { id: 4, label: 'Evaluating structure' },
-    { id: 5, label: 'Checking creator style consistency' },
-    { id: 6, label: 'Selecting candidates' },
+    { id: 1, label: 'Checking if the topic needs facts' },
+    { id: 2, label: 'Fact Agent: researching sources' },
+    { id: 3, label: 'Scripting Agent: variant A' },
+    { id: 4, label: 'Scripting Agent: variant B' },
+    { id: 5, label: 'Scripting Agent: variant C' },
   ]
 
   if (USE_REAL_BACKEND && !forceFail) {
-    for (let i = 0; i < steps.length - 1; i++) {
-      if (onStep) onStep(steps[i])
-      await delay(400)
-    }
-    const data = await apiFetch('/script/generate', { topic, trend, niche: creatorProfile?.niche || 'Tech' })
-    if (onStep) onStep(steps[steps.length - 1])
-    return data  // { failed: false, variants: [...] }
+    // Real progress from the content graph; step ids match steps below
+    return runJob('/script/start', { topic, trend, niche: creatorProfile?.niche || 'Tech' }, onStep)
   }
 
   for (const step of steps) {
@@ -414,7 +453,7 @@ export async function generateAIVideo({ plan, mode = 'personalised', assetLibrar
 async function pollVideoJob(jobId, onStep) {
   for (;;) {
     await delay(VIDEO_POLL_MS)
-    const job = await request(`/video/status/${jobId}`)
+    const job = await steadyRequest(`/video/status/${jobId}`)
     if (job.step && onStep) onStep({ id: job.step, label: job.stepLabel, detail: job.detail })
     if (job.status === 'error') throw new Error(job.error || 'Video generation failed')
     if (job.status === 'done') {
@@ -575,6 +614,7 @@ const MOCK_PLANS = [
 ]
 const mockBilling = { plan: 'free', used: { script: 2, render: 0, research: 1 }, cancelAtPeriodEnd: false, sessions: {} }
 
+/** Plan and usage for mock mode. */
 function mockMe() {
   const plan = MOCK_PLANS.find((p) => p.id === mockBilling.plan)
   const start = new Date(); start.setDate(1); start.setHours(0, 0, 0, 0)
@@ -591,16 +631,19 @@ function mockMe() {
   }
 }
 
+/** All plans and prices. */
 export async function getPlans() {
   if (!USE_REAL_BACKEND) return { plans: MOCK_PLANS, currencies: ['PKR', 'USD'], intervals: ['month', 'year'] }
   return request('/billing/plans')
 }
 
+/** The user's plan, usage and subscription. */
 export async function getBilling() {
   if (!USE_REAL_BACKEND) return mockMe()
   return request('/billing/me')
 }
 
+/** Recent use of credits. */
 export async function getUsageHistory() {
   if (!USE_REAL_BACKEND) {
     const now = Date.now()
@@ -624,6 +667,7 @@ export async function startCheckout({ plan, interval, currency }) {
   return request('/billing/checkout', { method: 'POST', json: { plan, interval, currency } })
 }
 
+/** One checkout. */
 export async function getCheckout(sessionId) {
   if (!USE_REAL_BACKEND) return { sessionId, ...mockBilling.sessions[sessionId] }
   return request(`/billing/checkout/${sessionId}`)
@@ -643,11 +687,13 @@ export async function completeDemoCheckout(sessionId, outcome) {
   return request('/billing/demo/complete', { method: 'POST', json: { sessionId, outcome } })
 }
 
+/** Cancel at the end of the period. */
 export async function cancelSubscription() {
   if (!USE_REAL_BACKEND) { mockBilling.cancelAtPeriodEnd = true; return mockMe() }
   return request('/billing/cancel', { method: 'POST' })
 }
 
+/** Undo the cancellation. */
 export async function resumeSubscription() {
   if (!USE_REAL_BACKEND) { mockBilling.cancelAtPeriodEnd = false; return mockMe() }
   return request('/billing/resume', { method: 'POST' })
@@ -659,6 +705,7 @@ export async function changePassword(currentPassword, newPassword) {
   return request('/auth/change-password', { method: 'POST', json: { current_password: currentPassword, new_password: newPassword } })
 }
 
+/** Sign out on every device. */
 export async function logoutEverywhere() {
   if (!USE_REAL_BACKEND) return null
   return request('/auth/logout-all', { method: 'POST' })

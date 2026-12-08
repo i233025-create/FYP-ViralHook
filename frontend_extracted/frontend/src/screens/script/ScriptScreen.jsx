@@ -1,3 +1,5 @@
+// Step 2, scripts: three variants with different hooks, each scored against the creator's
+// style, with the sources behind factual claims.
 import { useState, useEffect } from 'react'
 import { RotateCcw, Edit2, AlertTriangle, ArrowRight, ArrowLeft, Check, X, PenLine } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -10,13 +12,13 @@ import JobProgress from '../../components/JobProgress'
 import { CountUp, Stagger, StaggerItem } from '../../components/motion'
 import { MOCK_SCRIPT_VARIANTS } from '../../data/mockData'
 
+// Real steps, reported by pipeline/graph.py (skips 2 when the topic is not factual)
 const GEN_STEPS = [
-  { id: 1, label: 'Retrieving your past videos' },
-  { id: 2, label: 'Writing script variants' },
-  { id: 3, label: 'Scoring hooks' },
-  { id: 4, label: 'Checking structure' },
-  { id: 5, label: 'Measuring style consistency' },
-  { id: 6, label: 'Selecting candidates' },
+  { id: 1, label: 'Checking if the topic needs facts' },
+  { id: 2, label: 'Fact Agent: researching sources' },
+  { id: 3, label: 'Scripting Agent: variant A' },
+  { id: 4, label: 'Scripting Agent: variant B' },
+  { id: 5, label: 'Scripting Agent: variant C' },
 ]
 const PASS = 70
 
@@ -30,7 +32,9 @@ const HOW = {
 }
 
 // languageOk: the script's English share is close to the creator's own (server LANGUAGE_TOLERANCE)
-const passed = (v) => v.overall != null && v.overall >= PASS && v.languageOk !== false
+const unsourced = (v) => v.facts?.check?.unverified?.length > 0
+/** True if a variant is good enough to use as it is. */
+const passed = (v) => v.overall != null && v.overall >= PASS && v.languageOk !== false && !unsourced(v)
 // best first: a passing variant (right language mix) beats a higher score that fails
 const byBest = (a, b) => (passed(b) - passed(a)) || ((b.overall ?? -1) - (a.overall ?? -1))
 // Hooks sometimes arrive already wrapped in quotes
@@ -45,23 +49,75 @@ function splitHook(text) {
   return [words.slice(0, mid).join(' '), words.slice(mid).join(' ')]
 }
 
+const NO_FACTS = {
+  unavailable: "Facts were not checked: the web search could not be reached. Check the script's claims yourself before posting.",
+  none_found: "Facts were not checked: no usable source was found for this topic. Check the script's claims yourself before posting.",
+}
+
+/** Web facts behind a script (fact_agent.py): unverified claims first, then each fact with its source. */
+function Sources({ facts }) {
+  if (!facts) return null
+  if (NO_FACTS[facts.status]) return <Alert type="warning" className="mt-6">{NO_FACTS[facts.status]}</Alert>
+  if (!facts.facts?.length) return null     // not a factual topic, or fact search is off
+  const used = new Set((facts.check?.claims || []).flatMap((c) => c.factIds || []))
+  const unverified = facts.check?.unverified || []
+  return (
+    <Card shadow={false} as="section" className="mt-10 p-5 sm:p-8">
+      <h2 className="display text-[2.2rem]">Sources</h2>
+      {!facts.check && <Alert type="warning" className="mt-4">This script could not be compared with the sources. Check its claims yourself.</Alert>}
+      {unverified.length > 0 && (
+        <Alert type="warning" className="mt-4">
+          <span className="font-medium">Edit these lines before posting:</span>
+          <ul className="mt-1 list-disc pl-5">{unverified.map((u, i) => <li key={i}>Scene {u.scene}: {u.text} ({u.medical ? 'medicine advice' : 'no source found'})</li>)}</ul>
+        </Alert>
+      )}
+      <ul className="mt-4 divide-y divide-vh-night/15">
+        {facts.facts.map((f) => (
+          <li key={f.id} className="py-4">
+            <p className="text-[16px] font-medium leading-relaxed">
+              {f.fact} {used.has(f.id) && <Badge color="accent">Used in this script</Badge>}
+            </p>
+            <p className="mt-1 text-[15px] leading-relaxed">“{f.quote}”</p>
+            <a href={f.url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block break-words text-[15px] underline underline-offset-4">
+              {f.title} · {f.site}{f.date ? ` · ${f.date}` : ''}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  )
+}
+
+/** The script variants screen. */
 export default function ScriptScreen() {
-  const { selectedTopic, setSelectedVariant, setProductionPlan, navigate, creatorProfile } = useApp()
-  const [phase, setPhase] = useState('generating') // generating | results | failed | error
+  const {
+    selectedTopic, selectedVariant, setSelectedVariant, productionPlan, setProductionPlan, navigate, creatorProfile,
+    scriptRuns, setScriptRuns, setExportXML, setVideoTimeline, setVideoResult, setPublishStatus,
+  } = useApp()
+  // Scripts already written for this topic and profile: shown again instead of written again
+  const topicKey = selectedTopic?.topic || ''
+  const saved = scriptRuns[topicKey]?.profile === creatorProfile ? scriptRuns[topicKey] : null
+  // Remember the scripts, so coming back does not write them again.
+  const keepRun = (v, failed) => setScriptRuns((runs) => ({ ...runs, [topicKey]: { profile: creatorProfile, variants: v, failed } }))
+  const [phase, setPhase] = useState(!saved ? 'generating' : saved.failed ? 'failed' : 'results') // generating | results | failed | error
   const [step, setStep] = useState(0)
-  const [variants, setVariants] = useState([])
-  const [selected, setSelected] = useState(null)
+  const [stepDetail, setStepDetail] = useState('')
+  const [variants, setVariants] = useState(saved?.variants || [])
+  const [selected, setSelected] = useState(
+    saved ? saved.variants.find((v) => v === selectedVariant) || [...saved.variants].sort(byBest)[0] || null : null)
   const [editTarget, setEditTarget] = useState(null)
   const [editedHook, setEditedHook] = useState('')
   const [buildingPlan, setBuildingPlan] = useState(false)
   const [planError, setPlanError] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
 
-  useEffect(() => { runGeneration() }, [])  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!saved) runGeneration() }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Write three new scripts and follow the progress.
   const runGeneration = async () => {
     setPhase('generating')
     setStep(0)
+    setStepDetail('')
     setSelected(null)
     setVariants([])
     try {
@@ -75,9 +131,10 @@ export default function ScriptScreen() {
           evidence: selectedTopic.evidence,
         } : null,
         creatorProfile,
-        onStep: (s) => setStep(s.id - 1),
+        onStep: (s) => { setStep(s.id - 1); setStepDetail(s.detail || '') },
       })
       setVariants(v)
+      keepRun(v, failed)
       // Start on the best-scoring variant; the creator can switch freely
       setSelected([...v].sort(byBest)[0] || null)
       setPhase(failed ? 'failed' : 'results')
@@ -88,15 +145,23 @@ export default function ScriptScreen() {
     }
   }
 
+  // Turn the chosen script into a production plan.
   const proceed = async () => {
     if (!selected) return
+    // same script as before: keep its plan, edits and video
+    if (selected === selectedVariant && productionPlan) { navigate('production'); return }
     setBuildingPlan(true)
     setPlanError('')
-    setSelectedVariant(selected)
     try {
       // Saves the script as a Draft in the library (plan.contentId)
       const { plan } = await buildProductionPlan(selected, { niche: creatorProfile?.niche || '' })
+      setSelectedVariant(selected)
       setProductionPlan(plan)
+      // a new script starts clean, not with the previous script's video
+      setExportXML(null)
+      setVideoTimeline(null)
+      setVideoResult(null)
+      setPublishStatus(null)
       navigate('production')
     } catch (err) {
       setPlanError(err?.message || 'Could not save this script. Check that the backend is running.')
@@ -105,13 +170,17 @@ export default function ScriptScreen() {
     }
   }
 
+  // Save the edited hook.
   const saveHook = () => {
     const updated = { ...editTarget, hook: editedHook }
-    setVariants((prev) => prev.map((v) => (v.id === editTarget.id ? updated : v)))
+    const next = variants.map((v) => (v.id === editTarget.id ? updated : v))
+    setVariants(next)
+    keepRun(next, false)
     if (selected?.id === editTarget.id) setSelected(updated)
     setEditTarget(null)
   }
 
+  // The page title with this text.
   const hero = (lead, aside) => (
     <PageHero step="02" label="Scripting" title={['Script', 'Variants']} topic={selectedTopic?.topic} lead={lead} aside={aside} />
   )
@@ -120,8 +189,8 @@ export default function ScriptScreen() {
   if (phase === 'generating') {
     return (
       <Page art="script">
-        {hero('Writing three scripts in your voice and measuring each one. This takes about a minute.')}
-        <JobProgress icon={PenLine} title="Writing your scripts" steps={GEN_STEPS} currentStep={step}
+        {hero('Writing three scripts in your voice and measuring each one. This takes a few minutes.')}
+        <JobProgress icon={PenLine} title="Writing your scripts" steps={GEN_STEPS} currentStep={step} detail={stepDetail}
           hint="Three variants in your voice, each scored on style, hook, structure and timing." />
       </Page>
     )
@@ -210,7 +279,7 @@ export default function ScriptScreen() {
               <p className={`mt-1.5 flex items-center gap-1 text-[15px] font-medium ${ok ? '' : 'text-vh-accent2'}`}>
                 {ok ? <Check size={15} strokeWidth={3} /> : <X size={15} strokeWidth={3} />}
                 {ok ? (on ? 'Passed · selected' : 'Passed')
-                  : `${v.languageOk === false ? 'Language mix off' : `Below ${PASS}%`}${on ? ' · selected' : ''}`}
+                  : `${unsourced(v) ? 'Has a line to fix' : v.languageOk === false ? 'Language mix off' : `Below ${PASS}%`}${on ? ' · selected' : ''}`}
               </p>
             </StaggerItem>
           )
@@ -287,6 +356,8 @@ export default function ScriptScreen() {
           </Stagger>
         </Card>
       )}
+
+      <Sources facts={selected?.facts} />
 
       {planError && <Alert type="error" className="mt-6">{planError}</Alert>}
 

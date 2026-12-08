@@ -1,8 +1,9 @@
+// Demo checkout page, used until a real payment provider is connected.
 import { useEffect, useState } from 'react'
 import { CreditCard, ShieldCheck, CircleCheck, CircleX, ArrowRight, FlaskConical } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { completeDemoCheckout, getCheckout } from '../../services/api'
-import { Alert, Btn, Spinner, StepChip } from '../../components/ui'
+import { Alert, BackLink, Btn, Spinner, StepChip } from '../../components/ui'
 import { PageDecor } from '../../components/art'
 import Logo from '../../components/brand/Logo'
 import { money } from './PricingScreen'
@@ -27,6 +28,7 @@ export default function CheckoutDemoScreen() {
       .catch((e) => { setError(e.message); setState('error') })
   }, [sessionId])
 
+  // End the checkout as paid or failed.
   const finish = async (outcome) => {
     setState('paying')
     try {
@@ -51,7 +53,7 @@ export default function CheckoutDemoScreen() {
         <div className="mx-auto max-w-[90rem] px-4 pb-3 sm:px-8"><div className="sprockets" aria-hidden="true" /></div>
       </header>
 
-      <main className="relative isolate flex flex-1 items-start justify-center overflow-hidden px-4 pb-48 pt-10 sm:px-8 lg:items-center">
+      <main className="relative isolate flex flex-1 items-start justify-center overflow-hidden px-4 pb-band pt-10 sm:px-8 lg:items-center">
         <PageDecor kind="billing" />
         <div className="w-full max-w-4xl animate-rise">
           {state === 'loading' && <div className="flex justify-center py-20"><Spinner size={30} /></div>}
@@ -65,6 +67,7 @@ export default function CheckoutDemoScreen() {
 
           {(state === 'open' || state === 'paying') && session && (
             <>
+              {state === 'open' && <BackLink label="Back to plans" onClick={() => navigate('pricing')} />}
               <Alert type="warning" chip="Demo" className="mb-7">
                 <span className="inline-flex items-center gap-1.5"><FlaskConical size={15} /> Demo payment — no real card is charged. A real provider plugs in later.</span>
               </Alert>
@@ -119,6 +122,7 @@ export default function CheckoutDemoScreen() {
   )
 }
 
+/** Card shown after paying or failing. */
 function Result({ icon: Icon, tone, title, text, children }) {
   return (
     <div className="mx-auto max-w-lg rounded-2xl border-2 border-vh-night bg-white p-8 text-center shadow-hard">

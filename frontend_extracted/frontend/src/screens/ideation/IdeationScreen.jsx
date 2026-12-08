@@ -1,5 +1,7 @@
+// Step 1, ideation: write your own idea, or let the Trend Agent find topics that are
+// working now, with the videos that prove it.
 import { useState } from 'react'
-import { ArrowRight, ArrowLeft, RefreshCw, ChevronDown, Clock, PenLine, BarChart3, Radar } from 'lucide-react'
+import { ArrowRight, RefreshCw, ChevronDown, Clock, PenLine, BarChart3, Radar } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { fetchTrendingTopics } from '../../services/api'
 import { Btn, Card, Badge, Page, PageHero, Alert, Textarea, SectionTitle, scoreTone } from '../../components/ui'
@@ -14,6 +16,7 @@ const RESEARCH_STEPS = [
   { id: 4, label: 'Ranking topics' },
 ]
 
+/** The ideation screen. */
 export default function IdeationScreen() {
   const { creatorProfile, setSelectedTopic, setTrendingTopics, navigate } = useApp()
   const [path, setPath] = useState(null)      // 'own' | 'trend'
@@ -24,6 +27,7 @@ export default function IdeationScreen() {
   const [ownError, setOwnError] = useState('')
   const [researchError, setResearchError] = useState('')
 
+  // Run the Trend Agent.
   const startResearch = async () => {
     setResearching(true)
     setResearchStep(0)
@@ -42,11 +46,13 @@ export default function IdeationScreen() {
     setResearching(false)
   }
 
+  // Use a trending topic.
   const selectTopic = (topic) => {
     setSelectedTopic(topic)
     navigate('topic-select')
   }
 
+  // Use the creator's own idea.
   const submitOwn = () => {
     if (!ownIdea.trim()) { setOwnError('Write your idea first.'); return }
     setSelectedTopic({
@@ -61,15 +67,16 @@ export default function IdeationScreen() {
     navigate('topic-select')
   }
 
+  // Return to the two options.
   const back = () => { setPath(null); setTopics([]); setResearching(false); setResearchError('') }
 
   return (
-    <Page art="ideation">
+    <Page art="ideation" back={path ? { label: 'Choose another way', onClick: back } : undefined}>
       <PageHero
         step="01"
         label="Ideation"
         title={["What's", 'Next?']}
-        lead={`Bring your own idea or let the research agent find what's working in ${creatorProfile?.niche || 'your niche'} right now — measured on real videos from the last 14 days.`}
+        lead={`Bring your own idea or let the Trend Agent find what's working in ${creatorProfile?.niche || 'your niche'} right now — measured on real videos from the last 14 days.`}
       />
 
       {!path && (
@@ -92,7 +99,7 @@ export default function IdeationScreen() {
             number="02"
             kicker="About a minute"
             title="Find trending ideas"
-            line="The research agent ranks what's working in your niche, measured on real videos."
+            line="The Trend Agent ranks what's working in your niche, measured on real videos."
             preview={<TrendListPreview />}
             specs={[
               { icon: Clock, label: 'Takes', value: 'About a minute' },
@@ -107,7 +114,6 @@ export default function IdeationScreen() {
 
       {path === 'own' && (
         <div>
-          <BackLink onClick={back} />
           <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
           <Card className="p-6 sm:p-8">
             <h2 className="display mb-4 text-[2.4rem]">Your idea</h2>
@@ -140,7 +146,6 @@ export default function IdeationScreen() {
 
       {path === 'trend' && (
         <div>
-          <BackLink onClick={back} />
 
           {researching && (
             <JobProgress icon={Radar} title="Researching your niche" steps={RESEARCH_STEPS} currentStep={researchStep}
@@ -173,14 +178,7 @@ export default function IdeationScreen() {
   )
 }
 
-function BackLink({ onClick }) {
-  return (
-    <button type="button" onClick={onClick} className="mb-6 inline-flex items-center gap-1.5 text-[15px] font-semibold underline-offset-4 hover:underline">
-      <ArrowLeft size={16} /> Choose another way
-    </button>
-  )
-}
-
+/** One score of a topic. */
 function Score({ label, value }) {
   const tone = scoreTone(value)
   return (
@@ -191,6 +189,7 @@ function Score({ label, value }) {
   )
 }
 
+/** One trending topic with its evidence. */
 function TopicRow({ rank, topic, onSelect }) {
   const [open, setOpen] = useState(false)
   return (

@@ -1,4 +1,6 @@
-import { createContext, useContext, useState, useCallback, useEffect } from 'react'
+// Shared app state: the signed-in user, creator profile, the video being made (topic →
+// script → plan → video → publish), billing, and which screen is open.
+import { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react'
 import {
   USE_REAL_BACKEND, getBilling, getCurrentUser, getCreatorProfile, logoutUser, setSessionExpiredHandler,
 } from '../services/api'
@@ -38,6 +40,7 @@ const DEMO_PHOTOS_PLAN = {
 const PREVIEW = previewState()
 const PREVIEW_SCREENS = { 'video-done': 'video-gen', unverified: 'dashboard', 'style-ready': 'onboarding-experienced' }
 
+/** Holds the shared state and restores the session when the app opens. */
 export function AppProvider({ children }) {
   // Auth
   const [user, setUser] = useState(PREVIEW?.user ?? null)
@@ -48,6 +51,7 @@ export function AppProvider({ children }) {
   // Workflow state
   const [selectedTopic, setSelectedTopic]     = useState(PREVIEW?.selectedTopic ?? null)
   const [trendingTopics, setTrendingTopics]   = useState(PREVIEW?.trendingTopics ?? [])    // real topics from research agent
+  const [scriptRuns, setScriptRuns]           = useState({})   // topic → { profile, variants, failed }: going back must not write them again
   const [selectedVariant, setSelectedVariant] = useState(PREVIEW?.selectedVariant ?? null)
   const [productionPlan, setProductionPlan]   = useState(DEMO === 'photos' ? DEMO_PHOTOS_PLAN : PREVIEW?.productionPlan ?? null)
   const [exportXML, setExportXML]             = useState(null)
@@ -61,7 +65,17 @@ export function AppProvider({ children }) {
   const initialScreen = PREVIEW ? (PREVIEW_SCREENS[PREVIEW.screen] || PREVIEW.screen)
     : DEMO === 'photos' ? 'video-gen' : LINK.screen || (USE_REAL_BACKEND ? 'boot' : 'landing')
   const [screen, setScreen] = useState(initialScreen)
-  const navigate = useCallback((s) => setScreen(s), [])
+  // Screens visited, for the Back button of screens that open from anywhere
+  const visited = useRef([])
+  const current = useRef(screen)
+  current.current = screen
+  // Open a screen and remember the one before it.
+  const navigate = useCallback((s) => {
+    if (s !== current.current && current.current !== 'checkout-demo') visited.current.push(current.current)
+    setScreen(s)
+  }, [])
+  /** Back to the screen the user came from; home if there is none. */
+  const goBack = () => setScreen(visited.current.pop() || (!user ? 'landing' : creatorProfile ? 'dashboard' : 'creator-type'))
   const [authNotice, setAuthNotice] = useState('')     // shown on the sign-in screen
   const linkToken = LINK.token
 
@@ -72,6 +86,7 @@ export function AppProvider({ children }) {
 
   /** After sign-in or session restore: dashboard if the user has a profile, else onboarding. */
   const enterApp = useCallback(async (signedInUser) => {
+    visited.current = []
     setUser(signedInUser)
     refreshBilling()
     let profile = null
@@ -88,8 +103,11 @@ export function AppProvider({ children }) {
     }
   }, [refreshBilling])
 
+  // Forget everything about the signed-in user.
   const clearState = useCallback(() => {
+    visited.current = []
     setUser(null)
+    setScriptRuns({})
     setBilling(null)
     setCreatorProfile(null)
     setSelectedTopic(null)
@@ -102,6 +120,7 @@ export function AppProvider({ children }) {
     setPublishStatus(null)
   }, [])
 
+  // Sign out and go to the landing page.
   const logout = useCallback(async () => {
     await logoutUser()
     clearState()
@@ -145,7 +164,8 @@ export function AppProvider({ children }) {
         videoTimeline, setVideoTimeline,
         videoResult, setVideoResult,
         publishStatus, setPublishStatus,
-        screen, navigate,
+        scriptRuns, setScriptRuns,
+        screen, navigate, goBack,
         logout, enterApp, authNotice, setAuthNotice, linkToken,
         billing, refreshBilling, checkoutSession, setCheckoutSession,
       }}
@@ -155,6 +175,7 @@ export function AppProvider({ children }) {
   )
 }
 
+/** The shared state, for any component. */
 export function useApp() {
   const ctx = useContext(AppContext)
   if (!ctx) throw new Error('useApp must be used within AppProvider')

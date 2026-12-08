@@ -1,3 +1,5 @@
+// Step 3, production plan: the chosen script scene by scene, with checks on timing, words
+// and captions. Every scene can be edited.
 import { useState } from 'react'
 import { Edit2, ArrowRight, ArrowLeft, AlertTriangle, Video, Image as ImageIcon, Check } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -15,7 +17,9 @@ const secs = (t) => {
   const [m, s] = String(t || '0:00').split(':').map(Number)
   return (m || 0) * 60 + (s || 0)
 }
+/** 75 → "1:15". */
 const clock = (n) => `${Math.floor(n / 60)}:${String(Math.round(n % 60)).padStart(2, '0')}`
+/** Number of words in a text. */
 const words = (t) => (String(t || '').trim().match(/\S+/g) || []).length
 
 /** Everything the "Plan check" and action bar show, measured from the plan. */
@@ -30,8 +34,9 @@ function measure(plan, wordBudget) {
   return { scenes, durations, total, inOrder, spoken, longCaptions, avg, wordBudget }
 }
 
+/** The production plan screen. */
 export default function ProductionScreen() {
-  const { productionPlan, setProductionPlan, selectedTopic, creatorProfile, navigate } = useApp()
+  const { productionPlan, setProductionPlan, selectedTopic, selectedVariant, creatorProfile, navigate } = useApp()
   const [editScene, setEditScene] = useState(null)
   const [editForm, setEditForm] = useState({})
 
@@ -43,7 +48,9 @@ export default function ProductionScreen() {
   const timingOk = Math.abs(m.total - TARGET_SECONDS) <= 3
   const wordsOk = Math.abs(m.spoken / m.wordBudget - 1) <= 0.15
 
+  // Open the scene editor.
   const openEdit = (scene) => { setEditScene(scene); setEditForm({ ...scene }) }
+  // Save the scene in the plan and in the library draft.
   const saveEdit = () => {
     const next = { ...productionPlan, scenes: productionPlan.scenes.map((s) => (s.id === editForm.id ? { ...editForm } : s)) }
     setProductionPlan(next)
@@ -51,6 +58,7 @@ export default function ProductionScreen() {
     updateContent(contentId, { plan: planToSave })   // keep the library draft in sync
     setEditScene(null)
   }
+  // Change handler for one field of the scene editor.
   const setF = (k) => (e) => setEditForm((f) => ({ ...f, [k]: e.target.value }))
 
   return (
@@ -127,7 +135,7 @@ export default function ProductionScreen() {
       </Card>
 
       <ActionBar actions={<>
-        <Btn variant="secondary" icon={ArrowLeft} onClick={() => navigate('script')}>Back to scripts</Btn>
+        {selectedVariant && <Btn variant="secondary" icon={ArrowLeft} onClick={() => navigate('script')}>Back to scripts</Btn>}
         <Btn size="lg" iconRight={ArrowRight} onClick={() => navigate('output')}>Continue to output</Btn>
       </>}>
         <Stat label="Duration" value={`${clock(m.total)} / ${clock(TARGET_SECONDS)}`} />

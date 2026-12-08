@@ -3,9 +3,10 @@
 // line art, the poster's clapperboard card on the left and the form on the right.
 import { PageDecor } from '../../components/art'
 import Logo from '../../components/brand/Logo'
-import { StepChip } from '../../components/ui'
+import { BackLink, StepChip } from '../../components/ui'
 
-export default function AuthFrame({ headerRight, children, chip = 'Account' }) {
+/** Page layout around an account form. */
+export default function AuthFrame({ headerRight, children, chip = 'Account', back }) {
   return (
     <div className="flex min-h-[100dvh] flex-col">
       <header className="on-dark shrink-0 bg-vh-night">
@@ -16,11 +17,14 @@ export default function AuthFrame({ headerRight, children, chip = 'Account' }) {
         <div className="mx-auto max-w-[90rem] px-4 pb-3 sm:px-8"><div className="sprockets" aria-hidden="true" /></div>
       </header>
 
-      <main className="relative isolate flex flex-1 items-start justify-center overflow-hidden px-4 pb-48 pt-10 sm:px-8 lg:items-center lg:pt-12">
+      <main className="relative isolate flex flex-1 items-start justify-center overflow-hidden px-4 pb-band pt-10 sm:px-8 lg:items-center lg:pt-12">
         <PageDecor kind="auth" />
         <div className="grid w-full max-w-5xl items-center gap-10 lg:grid-cols-[minmax(0,1fr)_minmax(0,27rem)]">
           <PosterCard chip={chip} />
-          <div className="mx-auto w-full max-w-[27rem] animate-rise">{children}</div>
+          <div className="mx-auto w-full max-w-[27rem] animate-rise">
+            {back && <BackLink {...back} />}
+            {children}
+          </div>
         </div>
       </main>
     </div>

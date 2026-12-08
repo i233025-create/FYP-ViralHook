@@ -1,8 +1,11 @@
+// The app's root: picks the screen component for the current screen name (there is
+// no URL router; AppContext holds the screen) and wraps it in the app shell.
 import { useEffect } from 'react'
 import { MotionConfig } from 'framer-motion'
 import { AppProvider, useApp } from './context/AppContext'
 import { PageTransition } from './components/motion'
 import AppShell from './components/AppShell'
+import { USE_REAL_BACKEND } from './services/api'
 
 // Screens
 import AuthScreen               from './screens/auth/AuthScreen'
@@ -26,6 +29,7 @@ import CheckoutDemoScreen       from './screens/billing/CheckoutDemoScreen'
 import SettingsScreen           from './screens/settings/SettingsScreen'
 import LibraryScreen            from './screens/library/LibraryScreen'
 
+/** Shows the current screen, with a transition between screens. */
 function Router() {
   const { screen } = useApp()
   // A new screen starts at the top (it used to open at the previous screen's
@@ -70,6 +74,7 @@ function Router() {
   )
 }
 
+/** Root component: motion settings, app state, then the screens. */
 export default function App() {
   return (
     // reducedMotion="user": no movement for people who turned motion off in their OS
@@ -77,6 +82,11 @@ export default function App() {
       <AppProvider>
         <Router />
       </AppProvider>
+      {!USE_REAL_BACKEND && (
+        <p className="pointer-events-none fixed bottom-3 left-3 z-50 rounded-lg bg-vh-night px-3 py-1.5 font-mono text-[12px] text-white">
+          UI preview · sample data, no AI
+        </p>
+      )}
     </MotionConfig>
   )
 }

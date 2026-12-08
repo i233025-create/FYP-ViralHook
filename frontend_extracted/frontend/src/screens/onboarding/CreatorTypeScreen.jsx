@@ -1,8 +1,10 @@
+// First set-up choice: learn the style from existing videos, or start without any.
 import { Clock, KeyRound, Film, Target } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { Page, PageHero, Badge } from '../../components/ui'
 import { NichePreview, OptionCard, OptionGrid, ReelGridPreview, UploadPreview } from '../../components/previews'
 
+/** The first set-up screen. */
 export default function CreatorTypeScreen() {
   const { navigate, user } = useApp()
   const first = user?.name?.split(' ')[0]

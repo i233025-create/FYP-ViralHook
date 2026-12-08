@@ -1,3 +1,4 @@
+// Pricing: the three plans, monthly or yearly, in PKR or USD. Also public (signed out).
 import { useEffect, useState } from 'react'
 import { Check, Minus, ArrowRight, FileText, Clapperboard, Radar } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -6,8 +7,10 @@ import { Alert, Badge, Btn, Page, PageHero, Segmented, SectionTitle } from '../.
 import { Stagger, StaggerItem } from '../../components/motion'
 import { PublicHeader } from '../landing/LandingScreen'
 
+/** Price with its currency, or "Free". */
 export const money = (amount, currency) => (amount === 0 ? 'Free'
   : currency === 'PKR' ? `Rs ${amount.toLocaleString('en-PK')}` : `$${amount}`)
+/** A plan limit in words. */
 const limitText = (v) => (v === null ? 'Unlimited' : v === 0 ? 'Not included' : `${v} / month`)
 
 const FEATURE_ROWS = [
@@ -28,6 +31,7 @@ const FAQ = [
   ['Why do I need to verify my email to pay?', 'So receipts and account notices reach you, and so nobody can buy a plan on an account they do not own.'],
 ]
 
+/** The pricing screen. */
 export default function PricingScreen() {
   const { user, billing, navigate, setCheckoutSession } = useApp()
   const [plans, setPlans] = useState([])
@@ -39,6 +43,7 @@ export default function PricingScreen() {
 
   useEffect(() => { getPlans().then((r) => setPlans(r.plans)).catch((e) => setError(e.message)) }, [])
 
+  // Choose a plan: sign up, go to the studio, or open the checkout.
   const choose = async (plan) => {
     setError('')
     if (!user) { navigate('auth-signup'); return }

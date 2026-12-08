@@ -25,7 +25,7 @@ export default {
           accent: token('accent'),     // mustard: primary actions, current step, highlight box
           'accent-hover': token('accent-hover'),
           'accent-end': token('accent-end'),
-          accent2: token('accent2'),   // red: step badges, numbering, plus marks
+          accent2: token('accent2'),   // red: step badges, numbering
           edge: token('edge'),         // card outlines
           ink: token('ink'),           // text on mustard
           steel: token('steel'),       // dark panels
@@ -53,6 +53,9 @@ export default {
       },
       opacity: { 7: '0.07', 12: '0.12' },
       screens: { short: { raw: '(max-height: 760px)' } },
+      // bottom art band: keeps the drawing's 1440 × 200 shape on any width; content ends above it
+      height: { band: 'max(150px, 13.9vw)' },
+      padding: { band: 'max(12rem, calc(13.9vw + 2rem))' },
       maxWidth: {
         page: '72rem',
       },

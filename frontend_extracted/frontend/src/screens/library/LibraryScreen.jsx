@@ -1,3 +1,4 @@
+// My content: every draft, scheduled and published video, with a filter by status.
 import { useEffect, useMemo, useState } from 'react'
 import { Film, Plus, CalendarClock, Search } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -13,6 +14,7 @@ const FILTERS = [
   { value: 'Scheduled', label: 'Scheduled' },
 ]
 
+/** The library screen. */
 export default function LibraryScreen({ initialFilter = 'all' }) {
   const { navigate } = useApp()
   const [items, setItems] = useState([])
@@ -23,6 +25,7 @@ export default function LibraryScreen({ initialFilter = 'all' }) {
 
   const shown = useMemo(() => items.filter((i) =>
     (filter === 'all' || i.status === filter) && i.title.toLowerCase().includes(query.trim().toLowerCase())), [items, filter, query])
+  // Number of items with a status.
   const count = (status) => items.filter((i) => i.status === status).length
   const scheduled = filter === 'Scheduled'
 

@@ -14,6 +14,7 @@ import { AnimatePresence, animate, motion, useInView, useReducedMotion } from 'f
 export const EASE = [0.22, 1, 0.36, 1]          // quick start, soft landing
 export const DURATION = { fast: 0.18, base: 0.32, slow: 0.6 }
 
+/** The animated version of an HTML tag. */
 const tag = (as) => (typeof as === 'string' ? motion[as] : motion.div)
 
 /** Wraps the current screen; `screenKey` changes → old screen out, new screen in. */
@@ -50,6 +51,7 @@ export function Reveal({ as, delay = 0, y = 16, className, children, ...rest }) 
   )
 }
 
+/** Animation settings that reveal children one after another. */
 const container = (gap, delay) => ({
   hidden: {},
   show: { transition: { staggerChildren: gap, delayChildren: delay } },
@@ -74,6 +76,7 @@ export function Stagger({ as, gap = 0.06, delay = 0, className, children, ...res
   )
 }
 
+/** One child of <Stagger>. */
 export function StaggerItem({ as, className, children, ...rest }) {
   const M = tag(as)
   return <M className={className} variants={item} {...rest}>{children}</M>

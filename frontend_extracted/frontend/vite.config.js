@@ -1,3 +1,4 @@
+// Vite settings: the dev server, the build, and the /api proxy to the backend.
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 

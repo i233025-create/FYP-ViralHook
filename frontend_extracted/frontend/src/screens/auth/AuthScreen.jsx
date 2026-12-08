@@ -1,3 +1,4 @@
+// Sign in, create account and "forgot password", in one form that switches mode.
 import { useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -13,17 +14,21 @@ const COPY = {
   forgot: { title: ['Reset', 'password'],  subtitle: "Enter your email and we'll send you a link to choose a new password.", button: 'Send reset link' },
 }
 
+/** The account form. */
 export default function AuthScreen({ initialMode = 'login' }) {
-  const { enterApp, authNotice, setAuthNotice } = useApp()
+  const { navigate, enterApp, authNotice, setAuthNotice } = useApp()
   const [mode, setMode] = useState(initialMode) // 'login' | 'signup' | 'forgot'
   const [form, setForm] = useState({ name: '', email: '', password: '' })
   const [error, setError] = useState('')
   const [sent, setSent] = useState('')
   const [loading, setLoading] = useState(false)
 
+  // Change handler for one form field.
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  // Switch between sign in, sign up and forgot password.
   const switchMode = (m) => { setMode(m); setError(''); setSent(''); setAuthNotice('') }
 
+  // Send the form for the current mode.
   const submit = async (e) => {
     e.preventDefault()
     setError('')
@@ -54,6 +59,8 @@ export default function AuthScreen({ initialMode = 'login' }) {
 
   return (
     <AuthFrame
+      back={mode === 'forgot' ? { label: 'Back to sign in', onClick: () => switchMode('login') }
+        : { label: 'Back to home', onClick: () => { setAuthNotice(''); navigate('landing') } }}
       chip={mode === 'signup' ? 'New account' : mode === 'forgot' ? 'Password' : 'Welcome back'}
       headerRight={<>
         <span className="hidden text-vh-cream sm:inline">

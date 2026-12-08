@@ -1,3 +1,5 @@
+// AI video: photo step → rendering progress → preview with measured scores. One scene can
+// be edited or get a new visual without rendering the rest again.
 import { useState, useEffect, useRef } from 'react'
 import { Edit2, RefreshCw, ArrowRight, Play, Images, Clapperboard, Sparkles, Clock, AlertTriangle } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -10,6 +12,7 @@ import {
 import JobProgress from '../../components/JobProgress'
 import { Stagger, StaggerItem, motion, EASE } from '../../components/motion'
 
+/** 0.82 → "82". */
 const pct = (v) => (v === null || v === undefined ? '—' : `${Math.round(v * 100)}`)
 
 const SOURCE_LABEL = { creator: 'your photo', pexels: 'stock', pixabay: 'stock', ltx: 'AI clip', sdxl: 'generated', placeholder: 'placeholder' }
@@ -24,9 +27,11 @@ function sceneSources(scene) {
   return seen.join(' · ')
 }
 
+/** The scene's shot that uses the creator's own photo, if any. */
 const creatorShot = (scene) => (scene.shots || []).find((sh) => sh.source === 'creator')
 const MODES = [{ value: 'personalised', label: 'Personalised' }, { value: 'generic', label: 'Generic' }]
 
+/** The AI video screen. */
 export default function VideoGenScreen() {
   const { productionPlan, videoTimeline, setVideoTimeline, videoResult, setVideoResult, selectedTopic, navigate } = useApp()
   const [phase, setPhase] = useState(videoTimeline ? 'done' : 'setup')
@@ -57,8 +62,10 @@ export default function VideoGenScreen() {
     if (videoTimeline) setTimeline(videoTimeline)
   }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Render with the chosen photos.
   const startFromPhotos = (run) => { setPhotoRun(run); runGeneration(mode, run) }
 
+  // Render the video and follow its progress.
   const runGeneration = async (runMode = mode, run = photoRun) => {
     setPhase('generating')
     setStep(0)
@@ -83,8 +90,10 @@ export default function VideoGenScreen() {
     }
   }
 
+  // Render again as personalised or generic.
   const switchMode = (m) => { if (m !== mode) { setMode(m); runGeneration(m) } }
 
+  // Select a scene and play the video from there.
   const selectScene = (scene) => {
     setSelected(scene)
     if (videoRef.current && scene.start !== undefined) {
@@ -93,6 +102,7 @@ export default function VideoGenScreen() {
     }
   }
 
+  // Open the scene editor.
   const openEdit = (scene) => { setEditForm({ ...scene }); setEditModal(true) }
 
   /**
@@ -130,6 +140,7 @@ export default function VideoGenScreen() {
     }
   }
 
+  // Re-render the scene with the changed text or visual.
   const saveEdit = () => {
     const scene = timeline.find((s) => s.id === editForm.id)
     if (!scene) return
@@ -144,6 +155,7 @@ export default function VideoGenScreen() {
     runEdit(scene, 'text', changed, `Scene edit (${what})`)
   }
 
+  // Load the choices for a new visual.
   const openSwap = async () => {
     setAssetModal(true)
     setCustomVisual('')
@@ -157,12 +169,14 @@ export default function VideoGenScreen() {
     }
   }
 
+  // Re-render the scene with the chosen visual.
   const swapVisual = (option, description) => {
     setAssetModal(false)
     const label = description ? `New visual: ${description}` : option.label
     runEdit(selected, 'swap', { option: option.id, description: description || undefined }, label)
   }
 
+  // After an edit, play from the edited scene.
   const onVideoLoaded = () => {
     if (pendingSeek.current !== null && videoRef.current) {
       videoRef.current.currentTime = pendingSeek.current
@@ -171,6 +185,7 @@ export default function VideoGenScreen() {
     }
   }
 
+  // URL of one of the creator's photos.
   const creatorPhotoUrl = (name) =>
     photoRun?.libraryId && name ? photoUrl(`/assets/${photoRun.libraryId}/file/${encodeURIComponent(name)}`) : null
 
@@ -186,7 +201,8 @@ export default function VideoGenScreen() {
   // ── Rendering ───────────────────────────────────────────────────────────────
   if (phase === 'generating') {
     return (
-      <Page art="video">
+      // no Back while rendering: leaving would lose the progress view
+      <Page art="video" back={error ? { label: 'Back to photos', onClick: () => setPhase('setup') } : false}>
         <PageHero step="04" label="AI video" title={['Rendering', 'Your video']} topic={selectedTopic?.topic}
           lead={`${mode === 'personalised' ? 'Personalised' : 'Generic baseline'} edit: voiceover → shots → visuals → render. This takes a few minutes on the GPU.`} />
         <JobProgress icon={Clapperboard} title="Rendering your video" steps={VIDEO_STEPS} currentStep={step}
@@ -495,6 +511,7 @@ function EditProgress({ job, onDismiss, className = '' }) {
   )
 }
 
+/** One measured score with an explanation. */
 function Metric({ label, value, hint, tip }) {
   return (
     <div className="rounded-xl bg-vh-frame px-4 py-4">

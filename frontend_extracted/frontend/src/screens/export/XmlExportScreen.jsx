@@ -1,3 +1,4 @@
+// Premiere export: builds the XML file for the plan and lets the creator download it.
 import { useState } from 'react'
 import { FileCode, Download, ArrowRight, ArrowLeft, Check, Minus } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -15,6 +16,7 @@ const EXPORT_STEPS = [
   { id: 6, label: 'Generating XML' },
 ]
 
+/** The Premiere export screen. */
 export default function XmlExportScreen() {
   const { productionPlan, setExportXML, selectedTopic, navigate } = useApp()
   const [phase, setPhase] = useState('idle')  // idle | generating | done
@@ -22,6 +24,7 @@ export default function XmlExportScreen() {
   const [xml, setXml] = useState(null)
   const [error, setError] = useState('')
 
+  // Build the XML.
   const startExport = async () => {
     setPhase('generating')
     setStep(0)
@@ -39,6 +42,7 @@ export default function XmlExportScreen() {
   }
 
   const fileName = `${(productionPlan?.title || 'viralhook').replace(/\s+/g, '_')}.xml`
+  // Save the XML as a file.
   const downloadXML = () => {
     const url = URL.createObjectURL(new Blob([xml], { type: 'application/xml' }))
     const a = document.createElement('a')

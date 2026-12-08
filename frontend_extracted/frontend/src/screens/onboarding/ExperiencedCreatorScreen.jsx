@@ -1,8 +1,10 @@
+// Upload past videos, watch Modules 1 and 2 learn the creator's style, then see the result.
+// Also used later to view or rebuild the profile.
 import { useState, useRef } from 'react'
-import { Upload, Film, X, ArrowLeft, ArrowRight, AudioWaveform, Mic2, ListTree, Palette, Clapperboard, Gauge, Scissors, Users } from 'lucide-react'
+import { Upload, Film, X, ArrowRight, AudioWaveform, Mic2, ListTree, Palette, Clapperboard, Gauge, Scissors, Users } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { processCreatorVideos } from '../../services/api'
-import { Btn, Card, Input, Select, Alert, Badge, Page, PageHero, ActionBar, Stat, Tile } from '../../components/ui'
+import { Segmented, Btn, Card, Input, Select, Alert, Badge, Page, PageHero, ActionBar, Stat, Tile } from '../../components/ui'
 import { Stagger, StaggerItem } from '../../components/motion'
 import JobProgress from '../../components/JobProgress'
 import { NICHES } from '../../data/mockData'
@@ -23,14 +25,17 @@ const STYLE_PREVIEW = stylePreviewProfile()
 /**
  * mode "onboarding": first set-up. mode "view" (Studio → Your style): the
  * current profile in the same detailed layout. mode "update" (Studio → Update my style):
- * an existing creator uploads videos again; the new profile replaces the
- * current one (the server keeps the previous one as a backup and restores it
+ * an existing creator uploads more videos, which join the current ones ("add") or
+ * replace them (the server keeps the previous one as a backup and restores it
  * if the rebuild fails).
  */
 export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
   const { creatorProfile, setCreatorProfile, navigate } = useApp()
   const updating = mode === 'update' && !!creatorProfile
   const viewing = mode === 'view' && !!creatorProfile
+  const known = updating ? creatorProfile.analyzedVideos || 0 : 0   // videos in the current profile
+  const [uploadMode, setUploadMode] = useState(known ? 'add' : 'replace')
+  const adding = uploadMode === 'add'
   const fileRef = useRef(null)
   const [handle, setHandle] = useState(updating ? String(creatorProfile.handle || '').replace(/^@/, '') : '')
   const [niche, setNiche] = useState(updating && NICHES.includes(creatorProfile.niche) ? creatorProfile.niche : NICHES[0])
@@ -44,6 +49,7 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
   const [dragging, setDragging] = useState(false)
   const [showFull, setShowFull] = useState(false)
 
+  // Add chosen videos, and captions.csv if it is among them.
   const addVideos = (files) => {
     const all = Array.from(files)
     const csv = all.find((f) => f.name.toLowerCase().endsWith('.csv'))
@@ -53,9 +59,12 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
     setError('')
     setVideos((v) => [...v, ...valid.map((f) => ({ id: crypto.randomUUID(), file: f, name: f.name, size: f.size }))].slice(0, MAX_VIDEOS))
   }
+  // Take a video off the list.
   const removeVideo = (id) => setVideos((v) => v.filter((x) => x.id !== id))
+  // File size as KB or MB.
   const fmt = (b) => (b < 1e6 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1e6).toFixed(1)} MB`)
 
+  // Upload the videos and follow the analysis.
   const startProcessing = async () => {
     if (!handle.trim()) { setError('Please enter your social handle.'); return }
     if (videos.length === 0) { setError('Please upload at least one video.'); return }
@@ -64,7 +73,7 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
     setCurrentStep(0)
     try {
       const { profile: p } = await processCreatorVideos({
-        files: [...videos.map((v) => v.file), ...(captionsFile ? [captionsFile] : [])], handle, niche,
+        files: [...videos.map((v) => v.file), ...(captionsFile ? [captionsFile] : [])], handle, niche, mode: uploadMode,
         onStep: (step) => { setCurrentStep(step.id - 1); setStepDetail(step.detail || '') },
       })
       setProfile(p)
@@ -75,6 +84,7 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
     }
   }
 
+  // Use the new profile and go to the studio.
   const finish = () => {
     setCreatorProfile(profile)
     navigate('dashboard')
@@ -110,13 +120,7 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
     ]
 
     return (
-      <Page art="onboarding">
-        {viewing && (
-          <button type="button" onClick={() => navigate('dashboard')}
-            className="mb-6 inline-flex items-center gap-1.5 text-[15px] font-semibold underline-offset-4 hover:underline">
-            <ArrowLeft size={16} /> Back to studio
-          </button>
-        )}
+      <Page art="onboarding" back={viewing ? undefined : { label: updating ? 'Back to studio' : 'Go to studio', onClick: finish }}>
         <PageHero
           label={viewing ? 'Studio · Your profile' : 'Profile ready'}
           title={['Your', 'Style']}
@@ -198,7 +202,7 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
   // ── Processing ──────────────────────────────────────────────────────────────
   if (phase === 'processing') {
     return (
-      <Page art="onboarding">
+      <Page art="onboarding" back={false /* leaving would lose the progress view */}>
         <PageHero
           label={updating ? 'Updating your profile' : 'Building your profile'}
           title={['Learning', 'Your style']}
@@ -214,15 +218,11 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
   // ── Form ────────────────────────────────────────────────────────────────────
   return (
     <Page art="onboarding">
-      <button type="button" onClick={() => navigate(updating ? 'dashboard' : 'creator-type')}
-        className="mb-6 inline-flex items-center gap-1.5 text-[15px] font-semibold underline-offset-4 hover:underline">
-        <ArrowLeft size={16} /> {updating ? 'Back to studio' : 'All options'}
-      </button>
       {updating ? (
         <PageHero
           label="Studio"
           title={['Update', 'Your style']}
-          lead="Upload your videos again, or newer ones. We rebuild your creator profile from them: topics, hooks, tone, pacing and look."
+          lead="Add your newer videos to your profile, or start over with a new set. We measure topics, hooks, tone, pacing and look."
         />
       ) : (
         <PageHero
@@ -235,6 +235,12 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
 
       <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <Card className="p-6 sm:p-8">
+          {known > 0 && (
+            <div className="mb-6">
+              <Segmented label="What to do with these videos" value={uploadMode} onChange={setUploadMode}
+                options={[{ value: 'add', label: 'Add to my profile' }, { value: 'replace', label: 'Start over' }]} />
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <Input label="Social handle" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@yourhandle" required />
             <Select label="Primary niche" value={niche} onChange={(e) => setNiche(e.target.value)} options={NICHES} />
@@ -284,7 +290,10 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
           {updating && (
             <div className="mt-4">
               <Alert type="info">
-                The new profile replaces your current one{creatorProfile.analyzedVideos ? ` (learned from ${creatorProfile.analyzedVideos} videos)` : ''}. If the rebuild fails, your current profile stays.
+                {adding
+                  ? `Your profile will be built from your ${known} current video${known === 1 ? '' : 's'} and these new ones. Only the new ones are analysed.`
+                  : `Your new profile will be built from these videos only${known ? `, without your ${known} current one${known === 1 ? '' : 's'}` : ''}.`}
+                {' '}If it fails, your current profile stays.
                 Your scripts and videos are not affected.
               </Alert>
             </div>
@@ -294,7 +303,7 @@ export default function ExperiencedCreatorScreen({ mode = 'onboarding' }) {
           <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
             <p className="font-mono text-[13px]">{videos.length}/{MAX_VIDEOS} videos added</p>
             <Btn size="lg" iconRight={ArrowRight} onClick={startProcessing} disabled={!videos.length || !handle}>
-              {updating ? 'Rebuild my profile' : 'Analyse my videos'}
+              {adding ? 'Add to my profile' : updating ? 'Rebuild my profile' : 'Analyse my videos'}
             </Btn>
           </div>
         </Card>

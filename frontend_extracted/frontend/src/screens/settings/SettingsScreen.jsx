@@ -1,3 +1,4 @@
+// Settings: account details, password, connected accounts and plan.
 import { useState } from 'react'
 import { Instagram, ArrowRight, CircleCheck, MailWarning } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -10,6 +11,7 @@ const TABS = [
   { value: 'plan', label: 'Plan' },
 ]
 
+/** The settings screen. */
 export default function SettingsScreen() {
   const { user, billing, navigate, logout } = useApp()
   const [tab, setTab] = useState('account')
@@ -45,13 +47,16 @@ export default function SettingsScreen() {
   )
 }
 
+/** Account details, password change and "sign out everywhere". */
 function AccountTab({ user, onLoggedOutEverywhere }) {
   const [pw, setPw] = useState({ current: '', next: '', repeat: '' })
   const [msg, setMsg] = useState(null)       // { type, text }
   const [busy, setBusy] = useState('')
   const [sent, setSent] = useState(false)
+  // Change handler for one form field.
   const set = (k) => (e) => setPw((p) => ({ ...p, [k]: e.target.value }))
 
+  // Change the password.
   const savePassword = async (e) => {
     e.preventDefault()
     if (pw.next.length < 8) return setMsg({ type: 'error', text: 'New password must be at least 8 characters.' })

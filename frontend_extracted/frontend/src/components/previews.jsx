@@ -9,6 +9,7 @@ import { SEGMENT_BAR } from './ui'
 import { Stagger, StaggerItem } from './motion'
 
 const SEGS = ['HOOK', 'SETUP', 'MAIN POINT', 'EVIDENCE', 'CONCLUSION']
+/** Join class names, skipping empty ones. */
 const cx = (...c) => c.filter(Boolean).join(' ')
 
 /**

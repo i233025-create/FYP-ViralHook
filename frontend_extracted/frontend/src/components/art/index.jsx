@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Background art, in the style of ui_demo/: light-grey line icons down both
-// sides of a page (with mustard fills and red plus marks) and a themed band
+// sides of a page (with mustard fills and small plus marks) and a themed band
 // along the bottom. Every page gets art that matches what the page is about.
 // All decorative (aria-hidden), drawn behind the content.
 //
@@ -18,17 +18,21 @@ const TAUPE = '#8A8178'
 const WARM = '#B86B0C'                  // darker mustard line
 const GREY = '#D0CAC1'
 
+/** Grey outline style. */
 const line = (w = 5) => ({ fill: 'none', stroke: G, strokeWidth: w, strokeLinecap: 'round', strokeLinejoin: 'round' })
+/** Coloured outline style. */
 const stroke = (c, w = 6) => ({ fill: 'none', stroke: c, strokeWidth: w, strokeLinecap: 'round', strokeLinejoin: 'round' })
+/** SVG path of a four-pointed star. */
 const star = (cx, cy, r) => `M${cx} ${cy - r} L${cx + r * 0.22} ${cy - r * 0.22} L${cx + r} ${cy} L${cx + r * 0.22} ${cy + r * 0.22} L${cx} ${cy + r} L${cx - r * 0.22} ${cy + r * 0.22} L${cx - r} ${cy} L${cx - r * 0.22} ${cy - r * 0.22}Z`
 
+/** An SVG that screen readers skip. */
 const Svg = ({ vb = '0 0 100 100', children, ...p }) => (
   <svg viewBox={vb} aria-hidden="true" focusable="false" {...p}>{children}</svg>
 )
 
 // ── Icons ────────────────────────────────────────────────────────────────────
 const I = {
-  plus: (p) => <Svg {...p}><path d="M50 16 V84 M16 50 H84" {...stroke(R, 9)} /></Svg>,
+  plus: (p) => <Svg {...p}><path d="M50 16 V84 M16 50 H84" {...line(7)} /></Svg>,
   star: (p) => <Svg {...p}><path d={star(50, 50, 46)} fill={A} /></Svg>,
   sparkles: (p) => <Svg vb="0 0 120 120" {...p}><path d={star(44, 64, 40)} fill={A} /><path d={star(96, 22, 16)} fill={P} /><path d={star(100, 100, 12)} fill={A} /></Svg>,
   heart: (p) => <Svg {...p}><path d="M50 86 C20 64 8 48 16 30 C24 14 44 16 50 32 C56 16 76 14 84 30 C92 48 80 64 50 86Z" {...line(5)} /></Svg>,
@@ -330,6 +334,8 @@ const I = {
 }
 
 // ── Bottom bands (1440 × 200, cropped at the sides on small screens) ─────────
+// The box (h-band, tailwind.config.js) grows with the page width: a fixed height
+// cut the top off the drawing on screens wider than the drawing itself.
 const Band = ({ children, className }) => (
   <svg viewBox="0 0 1440 200" preserveAspectRatio="xMidYMax slice" className={className} aria-hidden="true" focusable="false">{children}</svg>
 )
@@ -579,6 +585,7 @@ const DECOR = {
 DECOR.topic = DECOR.topics
 DECOR.studio = DECOR.dashboard
 
+/** The icons down one side of a page. */
 function Side({ items, side }) {
   return (
     <div className={`pointer-events-none absolute top-0 ${side === 'left' ? 'left-[1.2vw]' : 'right-[1.2vw]'} hidden h-full w-[130px] [@media(min-width:1380px)]:block`}>
@@ -601,7 +608,7 @@ export function PageDecor({ kind }) {
     <div className="pointer-events-none absolute inset-0 -z-10 select-none" aria-hidden="true">
       <Side items={set.left} side="left" />
       <Side items={set.right} side="right" />
-      {B && <div className="absolute inset-x-0 bottom-0 h-[150px] sm:h-[180px]"><B /></div>}
+      {B && <div className="absolute inset-x-0 bottom-0 h-band"><B /></div>}
     </div>
   )
 }

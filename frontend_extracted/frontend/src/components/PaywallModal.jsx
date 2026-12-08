@@ -8,6 +8,7 @@ import { Btn, Modal } from './ui'
 
 const WHAT = { script: 'script generations', render: 'video renders', research: 'research runs' }
 
+/** Shown when a plan limit is reached; offers an upgrade. */
 export default function PaywallModal() {
   const { navigate, refreshBilling } = useApp()
   const [info, setInfo] = useState(null)

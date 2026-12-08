@@ -1,3 +1,4 @@
+// Step 5, publish: write the caption, then mark the video as posted or schedule it.
 import { useState, useEffect } from 'react'
 import { ArrowRight, CircleCheck, Film, ChevronDown, Download } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
@@ -9,6 +10,7 @@ import {
 const STATUS_TONE = { Draft: 'muted', Processing: 'warn', Scheduled: 'info', Published: 'ok', Failed: 'bad' }
 const MAX_CAPTION = 2200   // Instagram's caption limit
 
+/** The publish screen. */
 export default function PublishScreen() {
   const { selectedTopic, selectedVariant, videoResult, publishStatus, setPublishStatus, productionPlan, creatorProfile } = useApp()
   const [account, setAccount] = useState(null)
@@ -23,6 +25,7 @@ export default function PublishScreen() {
   const [status, setStatus] = useState(publishStatus || null) // null | publishing | scheduling | published | scheduled
   const [showHistory, setShowHistory] = useState(false)
 
+  // Reload the content history.
   const loadHistory = () => getContentHistory().then(({ history: h }) => setHistory(h)).catch(() => setHistory([]))
 
   useEffect(() => {
@@ -42,6 +45,7 @@ export default function PublishScreen() {
   const contentId = productionPlan?.contentId
   const WHEN = [{ value: 'now', label: connected ? 'Publish now' : 'Already posted' }, { value: 'schedule', label: 'Schedule' }]
 
+  // Mark as posted, or schedule.
   const submit = async () => {
     setError('')
     const prev = status

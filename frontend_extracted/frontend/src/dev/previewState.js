@@ -9,6 +9,7 @@ export const PREVIEW_SCREEN = import.meta.env.DEV
   ? new URLSearchParams(window.location.search).get('preview')
   : null
 
+/** App state for the previewed screen (null without ?preview). */
 export function previewState() {
   if (!PREVIEW_SCREEN) return null
   const user = { id: 'u_preview', name: 'Hamza Bhatti', email: 'hamza@example.com', emailVerified: true }

@@ -1,5 +1,6 @@
+// Set-up without videos: name, handle, niche and preferences give a starting profile.
 import { useState } from 'react'
-import { ArrowLeft, ArrowRight } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { createNewCreatorProfile } from '../../services/api'
 import { Btn, Card, Input, Select, Textarea, Alert, Page, PageHero } from '../../components/ui'
@@ -11,6 +12,7 @@ const NEXT = [
   ['Your style, later', 'Upload a few videos any time and scripts start sounding like you.'],
 ]
 
+/** The set-up form for new creators. */
 export default function NewCreatorScreen() {
   const { setCreatorProfile, navigate, user } = useApp()
   const [form, setForm] = useState({
@@ -22,8 +24,10 @@ export default function NewCreatorScreen() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  // Change handler for one form field.
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
 
+  // Create the starting profile.
   const submit = async (e) => {
     e.preventDefault()
     if (!form.name.trim() || !form.handle.trim()) { setError('Name and handle are required.'); return }
@@ -41,10 +45,6 @@ export default function NewCreatorScreen() {
 
   return (
     <Page art="onboarding">
-      <button type="button" onClick={() => navigate('creator-type')}
-        className="mb-6 inline-flex items-center gap-1.5 text-[15px] font-semibold underline-offset-4 hover:underline">
-        <ArrowLeft size={16} /> All options
-      </button>
       <PageHero
         step="03"
         label="Set up"

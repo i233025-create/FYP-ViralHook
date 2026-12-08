@@ -1,8 +1,11 @@
+// Step before rendering: the creator uploads their own photos, SigLIP suggests one per
+// scene (experiment E3), and the creator confirms or changes each choice.
 import { useRef, useState } from 'react'
-import { ImageOff, Check, Sparkles, RefreshCw, ArrowLeft } from 'lucide-react'
+import { ImageOff, Check, Sparkles, RefreshCw } from 'lucide-react'
 import { matchCreatorPhotos, photoUrl, uploadCreatorPhotos } from '../../services/api'
 import { Btn, Card, Badge, Alert, Page, PageHero, ActionBar, SectionTitle, SegmentTag, Stat, Spinner } from '../../components/ui'
 
+/** Match score with three decimals. */
 const fmt = (s) => (s === null || s === undefined ? '—' : s.toFixed(3))
 
 /**
@@ -20,6 +23,7 @@ export default function CreatorPhotosStep({ plan, mode, review, setReview, choic
   const [error, setError] = useState(null)
   const [dragging, setDragging] = useState(false)
 
+  // Upload photos and match them to the scenes.
   const addPhotos = async (fileList) => {
     const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/') || /\.jfif$/i.test(f.name))
     if (!files.length) return
@@ -43,12 +47,7 @@ export default function CreatorPhotosStep({ plan, mode, review, setReview, choic
   const planScenes = plan?.scenes || []
 
   return (
-    <Page art="photos">
-      {onBack && (
-        <button type="button" onClick={onBack} className="mb-6 inline-flex items-center gap-1.5 text-[15px] font-semibold underline-offset-4 hover:underline">
-          <ArrowLeft size={16} /> Back to preview
-        </button>
-      )}
+    <Page art="photos" back={onBack ? { label: 'Back to preview', onClick: onBack } : undefined}>
       <PageHero
         step="04"
         label="AI video"
@@ -157,6 +156,7 @@ export default function CreatorPhotosStep({ plan, mode, review, setReview, choic
   )
 }
 
+/** One scene with its suggested photos. */
 function SceneReview({ scene, threshold, photoByName, chosen, usedElsewhere, onChoose }) {
   const scoreOf = Object.fromEntries(scene.ranked.map((r) => [r.name, r.score]))
   const chosenScore = chosen ? scoreOf[chosen] : null

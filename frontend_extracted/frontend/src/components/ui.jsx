@@ -5,17 +5,20 @@
 // components switch to cream-on-black automatically (see index.css).
 //
 //   Layout   Page, PageHero, Checklist, ActionBar, SectionTitle, EmptyState
-//   Actions  Btn, IconBtn
+//   Actions  Btn, IconBtn, BackLink
 //   Content  Card, Tile, Badge, SegmentTag, ScoreBar, Stat, InfoTip, ProgressSteps
 //   Forms    Input, Textarea, Select, Field
 //   Feedback Alert, Spinner, Modal, Divider
 // ─────────────────────────────────────────────────────────────────────────────
 import { forwardRef, useEffect, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, X, AlertTriangle, Info, CircleCheck, Circle } from 'lucide-react'
+import { ArrowLeft, Check, X, AlertTriangle, Info, CircleCheck, Circle } from 'lucide-react'
+import { useApp } from '../context/AppContext'
 import { PageDecor } from './art'
+import { backFor } from './shell/back'
 import { AnimatePresence, CountUp, EASE, Stagger, StaggerItem, motion } from './motion'
 
+/** Join class names, skipping empty ones. */
 const cx = (...c) => c.filter(Boolean).join(' ')
 
 // ── Buttons ───────────────────────────────────────────────────────────────────
@@ -40,6 +43,7 @@ const BTN_VARIANTS = {
   success:   'bg-vh-night text-vh-cream border-2 border-vh-night font-semibold',
 }
 
+/** Button with variants, sizes, icons and a loading state. */
 export function Btn({
   children, onClick, variant = 'primary', size = 'md', disabled = false, loading = false,
   className = '', type = 'button', icon: Icon, iconRight: IconRight, title,
@@ -66,6 +70,7 @@ export function Btn({
   )
 }
 
+/** Square button with only an icon; `label` is read by screen readers. */
 export const IconBtn = forwardRef(function IconBtn({ icon: Icon, label, onClick, className = '', badge }, ref) {
   return (
     <button ref={ref} type="button" onClick={onClick} aria-label={label} title={label}
@@ -140,6 +145,7 @@ const TONES = {
 // Older colour names still used by data and a few screens
 const TONE_ALIASES = { blurple: 'info', green: 'ok', yellow: 'warn', red: 'bad', purple: 'cta', cyan: 'info' }
 
+/** Small coloured label. */
 export function Badge({ children, color = 'muted', size = 'sm', className = '' }) {
   const tone = TONES[TONE_ALIASES[color] || color] || TONES.muted
   const sizes = { sm: 'h-6 px-2 text-[12px]', md: 'h-7 px-2.5 text-[13px]', lg: 'h-8 px-3 text-sm' }
@@ -189,6 +195,7 @@ export function SegmentTag({ segment, className = '' }) {
 }
 
 // ── Scores ────────────────────────────────────────────────────────────────────
+/** Colour of a 0-100 score. */
 export const scoreTone = (v) => (v == null ? 'muted' : v >= 85 ? 'accent' : v >= 65 ? 'warn' : 'bad')
 const BAR_FILL = { accent: 'bg-vh-accent', warn: 'bg-vh-accent', bad: 'bg-vh-accent2', muted: 'bg-transparent' }
 
@@ -253,6 +260,7 @@ export function InfoTip({ text, label = 'How is this measured?' }) {
 }
 
 // ── Job progress (long-running steps) ─────────────────────────────────────────
+/** List of steps with done, current and waiting marks. */
 export function ProgressSteps({ steps, currentStep }) {
   return (
     <ol className="space-y-3">
@@ -273,6 +281,7 @@ export function ProgressSteps({ steps, currentStep }) {
   )
 }
 
+/** Loading circle. */
 export function Spinner({ size = 16, className = '' }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" className={cx('animate-spin', className)} style={{ minWidth: size }} aria-hidden="true">
@@ -287,15 +296,29 @@ export function Spinner({ size = 16, className = '' }) {
 /**
  * A page: page-specific line art down both sides and a themed band along the
  * bottom (art = key of components/art DECOR), then the content column.
+ * back: { label, onClick } replaces the screen's usual Back button (shell/back.js), false hides it.
  */
-export function Page({ children, className = '', art, width = 'max-w-page' }) {
+export function Page({ children, className = '', art, width = 'max-w-page', back }) {
+  const app = useApp()
+  const link = back === undefined ? backFor(app) : back
   return (
     <div className="relative isolate flex min-h-[60vh] flex-1 flex-col overflow-hidden">
       {art && <PageDecor kind={art} />}
-      <div className={cx('relative mx-auto w-full px-4 pb-48 pt-10 sm:px-8 sm:pt-12', width, className)}>
+      <div className={cx('relative mx-auto w-full px-4 pb-band pt-10 sm:px-8 sm:pt-12', width, className)}>
+        {link && <BackLink {...link} />}
         {children}
       </div>
     </div>
+  )
+}
+
+/** "← Back to …" at the top of a screen. */
+export function BackLink({ label, onClick, className = 'mb-6' }) {
+  return (
+    <button type="button" onClick={onClick}
+      className={cx('flex w-fit items-center gap-1.5 text-[15px] font-semibold underline-offset-4 hover:underline', className)}>
+      <ArrowLeft size={16} /> {label}
+    </button>
   )
 }
 
@@ -336,6 +359,7 @@ export function PageHero({ step, label, title, lead, aside, topic }) {
   )
 }
 
+/** The video's topic next to the step chip. */
 function TopicPill({ topic }) {
   return (
     <span className="inline-flex h-8 max-w-[min(26rem,100%)] items-center rounded-md border-2 border-vh-edge bg-vh-bg px-3 font-mono text-[13px] text-vh-strong">
@@ -396,6 +420,7 @@ export function SectionHeader({ title, subtitle }) {
   )
 }
 
+/** Message for an empty list, with an optional action. */
 export function EmptyState({ icon: Icon, title, children, action }) {
   return (
     <div className="flex flex-col items-center px-6 py-12 text-center">
@@ -411,6 +436,7 @@ export function EmptyState({ icon: Icon, title, children, action }) {
   )
 }
 
+/** Centres its content. */
 export function Center({ children, className = '' }) {
   return <div className={cx('flex h-full w-full flex-col items-center justify-center', className)}>{children}</div>
 }
@@ -419,6 +445,7 @@ export function Center({ children, className = '' }) {
 const FIELD = 'w-full rounded-xl border-2 bg-vh-input px-4 text-[15px] text-vh-strong placeholder:text-vh-text/45 ' +
   'transition-colors focus:outline-none focus:ring-4 focus:ring-vh-accent/40 disabled:opacity-60'
 
+/** Label, hint and error around a form control. */
 export function Field({ label, error, hint, htmlFor, children }) {
   return (
     <div className="flex flex-col gap-1.5">
@@ -429,6 +456,7 @@ export function Field({ label, error, hint, htmlFor, children }) {
   )
 }
 
+/** Text field. */
 export function Input({ label, error, hint, className = '', id, ...props }) {
   const auto = useId()
   const fid = id || auto
@@ -439,6 +467,7 @@ export function Input({ label, error, hint, className = '', id, ...props }) {
   )
 }
 
+/** Multi-line text field. */
 export function Textarea({ label, error, hint, className = '', id, ...props }) {
   const auto = useId()
   const fid = id || auto
@@ -449,6 +478,7 @@ export function Textarea({ label, error, hint, className = '', id, ...props }) {
   )
 }
 
+/** Dropdown. */
 export function Select({ label, error, options = [], className = '', id, ...props }) {
   const auto = useId()
   const fid = id || auto
@@ -482,6 +512,7 @@ export function Alert({ type = 'info', children, className = '', chip }) {
   )
 }
 
+/** Dialog over the page; closes with Escape or a click outside. */
 export function Modal({ open, onClose, title, children, width = 'max-w-lg' }) {
   useEffect(() => {
     if (!open) return undefined
@@ -511,6 +542,7 @@ export function Modal({ open, onClose, title, children, width = 'max-w-lg' }) {
   )
 }
 
+/** Horizontal line with an optional label. */
 export function Divider({ label }) {
   return (
     <div className="my-5 flex items-center gap-3">
