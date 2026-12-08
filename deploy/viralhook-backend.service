@@ -10,6 +10,8 @@ Environment=PYTHONUNBUFFERED=1
 # Deployment-only settings (APP_ENV, JWT_SECRET, ALLOWED_ORIGINS…); .env stays the dev config
 EnvironmentFile=%h/.config/viralhook/demo.env
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# A render killed for lack of RAM must not take the whole backend down with it
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=5
 

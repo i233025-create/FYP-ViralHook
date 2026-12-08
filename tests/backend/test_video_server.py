@@ -304,3 +304,28 @@ def test_unsafe_edit_text_is_refused(client, finished):
     assert res.status_code == 422 and "family-friendly" in res.json()["detail"]
     res = client.post("/video/edit", json={"jobId": finished, "scene": 0, "kind": "text", "voiceover": "buy cocaine"})
     assert res.status_code == 422 and client.edits == []
+
+
+def test_saved_video_still_opens_after_a_server_restart(client, sample_production_plan, monkeypatch):
+    """Saved video still opens after a server restart, for its owner only."""
+    import server
+    from backend.workspace import workspace_for
+
+    job_id = client.post("/video/generate", json={"plan": sample_production_plan}).json()["jobId"]
+    _wait(client, job_id)
+    folder = workspace_for(client.user_id).videos_dir / job_id
+    monkeypatch.setattr(server, "_video_jobs", {})     # a restart forgets every job
+    assert client.get(f"/video/status/{job_id}").status_code == 404      # nothing on disk yet
+
+    from pipeline.video.timeline import dump_json
+    scene = SceneTrack(scene_id=1, segment="HOOK", start=0, end=2, clip_idea="city", caption="HI",
+                       voiceover="hello", voice=VoiceClip(path="v.wav", duration=1.5))
+    Timeline(job_id=job_id, style=GENERIC, scenes=[scene]).save(folder / "timeline.json")
+    dump_json({"mode": "generic", "scores": {}}, folder / "evaluation.json")
+    (folder / "final.mp4").write_bytes(b"saved mp4")
+    job = client.get(f"/video/status/{job_id}").json()
+    assert job["status"] == "done" and job["mode"] == "generic" and job["timeline"][0]["segment"] == "HOOK"
+    assert "videoPath" not in job
+    assert client.get(job["videoUrl"]).content == b"saved mp4"
+    other = client.make_user_client("intruder@example.com")
+    assert other.get(job["videoUrl"]).status_code == 404
