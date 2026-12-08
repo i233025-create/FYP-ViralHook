@@ -52,6 +52,8 @@ PERIOD_DAYS = {"month": 30, "year": 365}
 
 @dataclass
 class Account:
+    """A user's plan, current billing period and subscription (None on Free)."""
+
     plan: Plan
     period_start: datetime
     period_end: datetime
@@ -59,6 +61,7 @@ class Account:
 
 
 def _month_bounds(now: datetime) -> tuple[datetime, datetime]:
+    """First moment of this month and of the next."""
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = (start + timedelta(days=32)).replace(day=1)
     return start, end
@@ -86,11 +89,13 @@ def account(db: Session, user: User, now: datetime | None = None) -> Account:
 
 
 def used(db: Session, user_id: str, meter: str, since: datetime) -> int:
+    """How many times the user used a meter since a date."""
     return db.scalar(select(func.count()).select_from(UsageEvent)
                      .where(UsageEvent.user_id == user_id, UsageEvent.meter == meter, UsageEvent.at >= since)) or 0
 
 
 def usage_summary(db: Session, user: User, acct: Account) -> dict:
+    """Used, limit and remaining for every meter."""
     out = {}
     for m in METERED:
         limit = acct.plan.limit(m)
@@ -102,11 +107,15 @@ def usage_summary(db: Session, user: User, acct: Account) -> dict:
 # ─── Credit check (dependency) ────────────────────────────────────────────────
 
 class Meter:
+    """Counts one use of a paid feature, and gives it back if the job fails."""
+
     def __init__(self, db: Session, user_id: str, meter: str):
+        """Remember whose use is counted and on which meter."""
         self.db, self.user_id, self.meter = db, user_id, meter
         self.event_id: str | None = None
 
     def charge(self, note: str = "") -> str:
+        """Record one use and return its event id."""
         event = UsageEvent(user_id=self.user_id, meter=self.meter, note=note[:255])
         self.db.add(event)
         self.db.commit()
@@ -114,6 +123,7 @@ class Meter:
         return event.id
 
     def refund(self) -> None:
+        """Give the recorded use back."""
         if self.event_id:
             refund_usage(self.event_id, self.db)
             self.event_id = None
@@ -124,6 +134,7 @@ class Meter:
         event_id, bind = self.event_id, self.db.get_bind()
 
         def refund() -> None:
+            """Give the use back from a background thread, with its own database session."""
             if event_id:
                 with Session(bind=bind) as db:
                     refund_usage(event_id, db)
@@ -147,6 +158,7 @@ def metered(meter: str):
     assert meter in METERED
 
     def dependency(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Meter:
+        """Let the request through if the plan still has credits for this meter."""
         acct = account(db, user)
         limit = acct.plan.limit(meter)
         if limit is not None:
@@ -167,17 +179,22 @@ def metered(meter: str):
 # ─── Schemas ──────────────────────────────────────────────────────────────────
 
 class CheckoutIn(BaseModel):
+    """Request body of POST /billing/checkout."""
+
     plan: str
     interval: str = "month"
     currency: str = "PKR"
 
 
 class DemoCompleteIn(BaseModel):
+    """Request body that finishes a demo checkout."""
+
     sessionId: str
     outcome: str = "paid"   # paid | failed
 
 
 def _sub_out(sub: Subscription | None) -> dict | None:
+    """A subscription as the API returns it."""
     if sub is None:
         return None
     return {"plan": sub.plan, "interval": sub.interval, "status": sub.status,
@@ -186,6 +203,7 @@ def _sub_out(sub: Subscription | None) -> dict | None:
 
 
 def provider_dep() -> PaymentProvider:
+    """FastAPI dependency: the payment provider."""
     return get_provider()
 
 
@@ -193,12 +211,14 @@ def provider_dep() -> PaymentProvider:
 
 @router.get("/plans")
 def plans():
+    """All plans with prices and limits (public)."""
     return {"plans": [p.public() for p in PLANS.values()], "currencies": ["PKR", "USD"], "intervals": list(INTERVALS)}
 
 
 @router.get("/me")
 def me(user: User = Depends(get_current_user), db: Session = Depends(get_db),
        provider: PaymentProvider = Depends(provider_dep)):
+    """The user's plan, billing period, usage and subscription."""
     acct = account(db, user)
     return {
         "plan": acct.plan.public(),
@@ -211,6 +231,7 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db),
 
 @router.get("/usage")
 def usage(limit: int = 50, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The user's most recent usage events."""
     rows = db.scalars(select(UsageEvent).where(UsageEvent.user_id == user.id)
                       .order_by(UsageEvent.at.desc()).limit(max(1, min(limit, 200)))).all()
     return {"events": [{"meter": r.meter, "at": as_utc(r.at).isoformat(), "note": r.note} for r in rows]}
@@ -219,6 +240,7 @@ def usage(limit: int = 50, user: User = Depends(get_current_user), db: Session =
 @router.post("/checkout")
 def checkout(body: CheckoutIn, user: User = Depends(require_verified), db: Session = Depends(get_db),
              settings: Settings = Depends(settings_dep), provider: PaymentProvider = Depends(provider_dep)):
+    """Open a checkout for a paid plan and return where to pay."""
     if body.plan not in PAID_PLANS:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a paid plan.")
     if body.interval not in INTERVALS or body.currency not in ("PKR", "USD"):
@@ -238,6 +260,7 @@ def checkout(body: CheckoutIn, user: User = Depends(require_verified), db: Sessi
 
 @router.get("/checkout/{session_id}")
 def checkout_status(session_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The state of one of the user's own checkouts."""
     s = db.get(CheckoutSession, session_id)
     if s is None or s.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown checkout.")
@@ -266,6 +289,7 @@ def complete_checkout(db: Session, s: CheckoutSession, paid: bool) -> None:
 @router.post("/demo/complete")
 def demo_complete(body: DemoCompleteIn, user: User = Depends(get_current_user), db: Session = Depends(get_db),
                   provider: PaymentProvider = Depends(provider_dep)):
+    """Finish a demo checkout as paid or failed (demo provider only)."""
     if not provider.is_demo:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not available.")
     s = db.get(CheckoutSession, body.sessionId)
@@ -277,6 +301,7 @@ def demo_complete(body: DemoCompleteIn, user: User = Depends(get_current_user), 
 
 @router.post("/cancel")
 def cancel(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Stop the subscription at the end of the paid period."""
     acct = account(db, user)
     if acct.subscription is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "You're on the Free plan.")
@@ -287,6 +312,7 @@ def cancel(user: User = Depends(get_current_user), db: Session = Depends(get_db)
 
 @router.post("/resume")
 def resume(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Undo a cancellation before the period ends."""
     acct = account(db, user)
     if acct.subscription is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "You're on the Free plan.")

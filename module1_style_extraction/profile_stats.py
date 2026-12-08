@@ -171,6 +171,7 @@ def ranked(values: Iterable[str]) -> list[dict]:
 
 
 def _normalise(vec) -> list[float]:
+    """Scale a vector to length 1."""
     norm = math.sqrt(sum(x * x for x in vec)) or 1.0
     return [x / norm for x in vec]
 
@@ -256,6 +257,7 @@ def stats_text(stats: dict) -> str:
     n = stats["videos"]
 
     def line(label, items, key="name"):
+        """One line of counts, e.g. "Hooks: Question 4/10"."""
         return f"{label}: " + (", ".join(f"{i[key]} {i['videos']}/{n}" for i in items) or "unknown")
 
     single = [t for t in stats["topics"] if t["videos"] < stats["min_support"]]

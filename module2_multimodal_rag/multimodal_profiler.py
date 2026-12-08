@@ -93,6 +93,46 @@ def _transcribe_and_profile(video_path: Path, video_index: int, total_videos: in
     return transcript, text_profile
 
 
+def _text_payload(profile: dict) -> dict:
+    """The fields of a video's Qdrant payload that come from Module 1."""
+    return {
+        "hook_type":         profile.get("hook_type", "Unknown"),
+        "tone":              profile.get("tone", "Unknown"),
+        "structure":         profile.get("structure", "Unknown"),
+        "key_phrases":       profile.get("key_phrases", []),
+        "target_audience":   profile.get("target_audience", ""),
+        "transcript_summary": profile.get("transcript_summary") or profile.get("summary", ""),
+        # Module 1's visual read: on-screen text + scene descriptions
+        "visual_read":       profile.get("visual") or {},
+    }
+
+
+def reuse_video(point: dict, module1_video: dict | None, qdrant_client) -> dict | None:
+    """
+    process_video()'s result rebuilt from a saved snapshot point, for a video that
+    was analysed before. None = the point is incomplete, so analyse the video again.
+    """
+    payload = dict(point.get("payload") or {})
+    profile = (module1_video or {}).get("profile") or {}
+    if (not profile.get("topic") or not any(point.get("visual_vector") or [])
+            or not payload.get("visual_tone") or not payload.get("caption_analysis")):
+        return None
+    payload.update(_text_payload(profile))
+    result = {
+        "video_id": payload["video_id"], "video_path": payload.get("video_path", ""),
+        "transcript": module1_video.get("transcript", ""), "text_profile": profile,
+        "text_vector": point["text_vector"], "visual_vector": point["visual_vector"],
+        "talking_head_pct": payload.get("talking_head_pct", 0.0), "broll_pct": payload.get("broll_pct", 1.0),
+        # the payload holds the shot and audio measurements under the same names
+        "shot_features": payload, "audio_features": payload,
+        "caption_analysis": payload["caption_analysis"], "tone": payload["visual_tone"],
+        "errors": [], "payload": payload,
+    }
+    result["point_id"] = store_video_profile(client=qdrant_client, video_id=payload["video_id"], payload=payload,
+                                             text_vector=point["text_vector"], visual_vector=point["visual_vector"])
+    return result
+
+
 def process_video(
     video_path: str,
     video_index: int,
@@ -258,13 +298,7 @@ def process_video(
         # Identity
         "video_id":          video_id,
         "video_path":        str(video_path),
-        # Text profile fields
-        "hook_type":         tp.get("hook_type", "Unknown"),
-        "tone":              tp.get("tone", "Unknown"),
-        "structure":         tp.get("structure", "Unknown"),
-        "key_phrases":       tp.get("key_phrases", []),
-        "target_audience":   tp.get("target_audience", ""),
-        "transcript_summary": tp.get("transcript_summary") or tp.get("summary", ""),
+        **_text_payload(tp or {}),
         # Shot / visual features
         "shot_count":        sf.get("shot_count", 1),
         "avg_shot_duration": sf.get("avg_shot_duration", 30.0),
@@ -283,8 +317,6 @@ def process_video(
         "energy_label":      interpret_energy(af.get("energy_variance", 0.01)),
         "caption_analysis":  result["caption_analysis"],
         "visual_tone":       result["tone"],
-        # Module 1's visual read: on-screen text + scene descriptions
-        "visual_read":       (tp or {}).get("visual") or {},
     }
 
     result["payload"] = payload
@@ -351,6 +383,7 @@ def build_multimodal_creator_profile(
     pause_dens     = [r["audio_features"].get("pause_density", 0.2)   for r in all_video_results]
 
     def _avg(lst):
+        """Average of a list (0.0 if empty)."""
         return round(sum(lst) / len(lst), 3) if lst else 0.0
 
     mean_shot_count   = _avg(shot_counts)

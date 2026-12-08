@@ -23,10 +23,13 @@ MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 
 class Base(DeclarativeBase):
+    """Parent class of all database tables."""
+
     pass
 
 
 def make_engine(url: str) -> Engine:
+    """Create the database engine (SQLite or Postgres)."""
     if url.startswith("sqlite"):
         path = url.split("///", 1)[-1]
         if path and path != ":memory:":
@@ -35,6 +38,7 @@ def make_engine(url: str) -> Engine:
 
         @event.listens_for(engine, "connect")
         def _sqlite_pragmas(dbapi_conn, _):
+            """Turn on foreign keys and WAL for each SQLite connection."""
             cur = dbapi_conn.cursor()
             cur.execute("PRAGMA foreign_keys=ON")   # SQLite ignores FKs unless asked
             cur.execute("PRAGMA journal_mode=WAL")  # readers don't block the writer
@@ -46,11 +50,13 @@ def make_engine(url: str) -> Engine:
 
 @lru_cache
 def get_engine() -> Engine:
+    """The app's database engine."""
     return make_engine(get_settings().database_url)
 
 
 @lru_cache
 def get_sessionmaker() -> sessionmaker[Session]:
+    """The factory that opens database sessions."""
     return sessionmaker(bind=get_engine(), expire_on_commit=False)
 
 

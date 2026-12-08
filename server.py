@@ -15,8 +15,10 @@ Endpoints:
   POST /onboarding/new-creator    → starting profile from a form (no videos yet)
   POST /onboarding/upload         → save videos, run Module 1 + 2 in background (returns job_id)
   GET  /onboarding/status/{job_id}→ extraction progress
-  POST /research/trends           → Research Agent: trending topics from real YouTube Shorts
-  POST /script/generate           → Scripting Agent: 3 hook variants, measured evaluator
+  POST /research/trends           → Trend Agent: trending topics from real YouTube Shorts
+  POST /script/generate           → Fact Agent (factual topics) + Scripting Agent: 3 hook variants, measured evaluator
+  POST /research/start, /script/start → the same two as background jobs (returns jobId; the UI uses these)
+  GET  /jobs/{job_id}             → status and result of such a job
   POST /export/xml                → Premiere Pro XML from production plan
   POST /assets/upload             → save the creator's photos for a video (returns library_id)
   GET  /assets/{lib}/file/{name}  → one uploaded photo
@@ -31,6 +33,8 @@ Run:
 
 import os
 import sys
+import csv
+import hashlib
 import json
 import re
 import shutil
@@ -90,6 +94,7 @@ app.include_router(content.router)
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _parse_timecode(tc: str):
+    '''"0:05-0:10" → ("00:05", "00:10").'''
     m = re.match(r"(\d+):(\d+)\s*[-–]\s*(\d+):(\d+)", tc.strip())
     if not m:
         return "00:00", "00:05"
@@ -98,6 +103,7 @@ def _parse_timecode(tc: str):
 
 
 def _scene_to_frontend(scene, index: int, total: int) -> dict:
+    """One script scene in the shape the frontend uses."""
     s = scene if isinstance(scene, dict) else scene.model_dump()
     start, end = _parse_timecode(s.get("timecode", f"0:0{index*5}-0:0{(index+1)*5}"))
     _segments = ["HOOK", "SETUP", "MAIN POINT", "EVIDENCE", "CONCLUSION"]
@@ -154,6 +160,8 @@ def _script_to_variant(script, metadata: dict, topic: str, index: int) -> dict:
         "regenTriggered": metadata.get("regen_triggered", False),
         "evaluatorScores": scores,
         "feedback": scores.get("feedback", []),
+        # Web facts behind the script and which claims they support (pipeline/agents/fact_agent.py)
+        "facts": metadata.get("facts"),
     }
 
 
@@ -215,26 +223,36 @@ def _raw_profile_to_frontend(raw: dict, handle: str = "", niche: str = "", meta:
 # ══════════════════════════════════════════════════════════════════════════════
 
 class ResearchRequest(BaseModel):
+    """Request body of the trend research endpoints."""
+
     niche: str = "Tech"
     # None = automatic: ("en", "ur") for a creator with Roman Urdu transcripts, else TREND_LANGUAGES
     languages: Optional[List[str]] = None
 
 
 class NewCreatorRequest(BaseModel):
+    """Request body that sets up a creator without videos."""
+
     name: str
     handle: str
     niche: str
     contentPreferences: str = ""
 
 class ScriptRequest(BaseModel):
+    """Request body of the script endpoints."""
+
     topic: str
     niche: Optional[str] = "Tech"
     trend: Optional[dict] = None   # research topic card: why_trending, suggested_angle, evidence
 
 class ExportXMLRequest(BaseModel):
+    """Request body of the Premiere XML export."""
+
     plan: dict
 
 class VideoRequest(BaseModel):
+    """Request body that starts a video render."""
+
     plan: dict                       # production plan { title, scenes[] } or a ScriptOutput
     mode: str = "personalised"       # "personalised" | "generic" (baseline)
     assetLibraryId: Optional[str] = None            # from /assets/upload
@@ -242,6 +260,8 @@ class VideoRequest(BaseModel):
 
 
 class VideoEditRequest(BaseModel):
+    """Request body that changes one scene of a finished video."""
+
     jobId: str                       # the finished render to change
     scene: int                       # scene index in its timeline
     kind: str                        # "swap" | "text"
@@ -253,12 +273,16 @@ class VideoEditRequest(BaseModel):
 
 
 class VisualOptionsRequest(BaseModel):
+    """Request body that asks for "swap visual" choices."""
+
     jobId: str
     scene: int
     suggest: bool = True             # also ask the LLM for 3 scene-specific ideas
 
 
 class AssetMatchRequest(BaseModel):
+    """Request body that matches uploaded photos to scenes."""
+
     libraryId: str
     plan: dict
 
@@ -275,6 +299,7 @@ def root():
 
 @app.get("/health")
 def health():
+    """Is the server up, and which LLM provider does it use?"""
     return {
         "status": "ok",
         "llm_provider": os.getenv("LLM_PROVIDER", "ollama"),
@@ -370,9 +395,11 @@ def onboarding_new_creator(body: NewCreatorRequest, ws: Workspace = Depends(curr
 
 
 # ── Profile extraction from uploaded videos ──────────────────────────────────
-# Upload replaces the user's current profile: their previous videos, ChromaDB
-# and profiles move to <workspace>/archive/<timestamp>/ so one profile never
-# mixes two sets of videos, and are restored if extraction fails. Module 1
+# mode "replace": the profile is built from the uploaded videos only. The previous
+# videos, ChromaDB and profiles move to <workspace>/archive/<timestamp>/.
+# mode "add": the uploaded videos join the ones already there. Only the new ones are
+# analysed (--add); the profile is then built from all of them. A copy goes to archive/.
+# Either way the previous profile is restored if extraction fails. Module 1
 # and Module 2 run as their own CLI subprocesses with VIRALHOOK_WORKSPACE set
 # to the user's folder, on the GPU worker thread shared with video renders.
 
@@ -381,6 +408,7 @@ MODULE2_DIR = ROOT / "module2_multimodal_rag"
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 MAX_CAPTIONS_BYTES = 1_000_000                               # captions.csv with the videos
 MAX_UPLOAD_VIDEOS = int(os.getenv("MAX_UPLOAD_VIDEOS", "10"))  # per upload; env override for experiments
+MAX_PROFILE_VIDEOS = 50                                      # in one profile, after adding
 
 PROFILE_STEPS = [
     {"id": 1, "label": "Uploading videos"},
@@ -395,6 +423,7 @@ _profile_lock = threading.Lock()
 
 
 def _update_profile_job(job_id: str, **fields):
+    """Change fields of a profile job (thread-safe)."""
     with _profile_lock:
         _profile_jobs[job_id].update(fields)
 
@@ -413,6 +442,7 @@ _M2_VIDEO = re.compile(r"Video (\d+)/(\d+): (\S+)")
 
 
 def _run_module(job_id: str, cmd: list, cwd: Path, on_line, ws: Workspace):
+    """Run a module as a subprocess and pass each output line to on_line."""
     env = {**os.environ, "PYTHONUNBUFFERED": "1", "COLUMNS": "200", "NO_COLOR": "1", **ws.subprocess_env()}
     log = []
     proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, text=True, encoding="utf-8",
@@ -426,14 +456,64 @@ def _run_module(job_id: str, cmd: list, cwd: Path, on_line, ws: Workspace):
         on_line(line)
     if proc.wait() != 0:
         tail = "\n".join(log[-8:])
-        raise RuntimeError(f"{cmd[-1]} exited with code {proc.returncode}:\n{tail}")
+        raise RuntimeError(f"{cmd[2]} exited with code {proc.returncode}:\n{tail}")
 
 
-def _run_profile_job(job_id: str, archive: Path, ws: Workspace):
+def _forget_open_chroma():
+    """chromadb keeps databases open by path: without this, scripts would go on using the
+    replaced profile's videos until the server restarts."""
+    try:
+        from chromadb.api.client import SharedSystemClient
+        SharedSystemClient.clear_system_cache()
+    except (ImportError, AttributeError) as e:
+        print(f"[Onboarding] ChromaDB cache not cleared ({e})")
+
+
+def _file_hash(file) -> str:
+    """SHA-256 of an open file, which is rewound afterwards."""
+    file.seek(0)
+    digest = hashlib.file_digest(file, "sha256").hexdigest()
+    file.seek(0)
+    return digest
+
+
+def _without_known_videos(uploads: list, folder: Path) -> list:
+    """The uploads that are not already in the folder (same content, any name)."""
+    known = set()
+    for path in folder.iterdir():
+        if path.suffix.lower() in VIDEO_EXTENSIONS:
+            with open(path, "rb") as f:
+                known.add(_file_hash(f))
+    fresh = []
+    for up in uploads:
+        digest = _file_hash(up.file)
+        if digest not in known:
+            known.add(digest)
+            fresh.append(up)
+    return fresh
+
+
+def _save_captions(folder: Path, data: bytes) -> None:
+    """Save captions.csv, keeping the captions of videos that were there before."""
+    from module1_style_extraction.profile_stats import load_captions
+
+    path = folder / "captions.csv"
+    old = load_captions(folder)
+    path.unlink(missing_ok=True)      # the backup may share this file (hard link)
+    path.write_bytes(data)
+    if old:
+        merged = {**old, **load_captions(folder)}
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows([("file", "caption"), *merged.items()])
+
+
+def _run_profile_job(job_id: str, archive: Path, ws: Workspace, add: bool = False):
+    """Background job: run Modules 1 and 2; restore the old profile if they fail."""
     _update_profile_job(job_id, status="running", step=2, stepLabel=PROFILE_STEPS[1]["label"],
                         detail="Loading Whisper + LLM…")
 
     def module1_line(line: str):
+        """Turn a line of Module 1's output into progress."""
         m = _M1_STAGE.search(line)
         if m:
             stage, name, i, n = m.groups()
@@ -445,6 +525,7 @@ def _run_profile_job(job_id: str, archive: Path, ws: Workspace):
                                 detail="RAG synthesis of the text profile")
 
     def module2_line(line: str):
+        """Turn a line of Module 2's output into progress."""
         m = _M2_VIDEO.search(line)
         if m:
             i, n, name = m.groups()
@@ -454,28 +535,34 @@ def _run_profile_job(job_id: str, archive: Path, ws: Workspace):
             _update_profile_job(job_id, step=5, stepLabel=PROFILE_STEPS[4]["label"],
                                 detail="Merging text + visual + audio stats")
 
+    flags = ["--add"] if add else []
     try:
-        _run_module(job_id, [sys.executable, "-u", "main.py"], MODULE1_DIR, module1_line, ws)
+        _run_module(job_id, [sys.executable, "-u", "main.py", *flags], MODULE1_DIR, module1_line, ws)
         _update_profile_job(job_id, step=4, stepLabel=PROFILE_STEPS[3]["label"],
                             detail="Loading CLIP…")
-        _run_module(job_id, [sys.executable, "-u", "module2_multimodal_rag/main.py"], ROOT,
+        _run_module(job_id, [sys.executable, "-u", "module2_multimodal_rag/main.py", *flags], ROOT,
                     module2_line, ws)
         if not ws.creator.text_profile.exists():
             raise RuntimeError("Module 1 finished but creator_profile.json was not written.")
+        _forget_open_chroma()
         _update_profile_job(job_id, status="done", step=len(PROFILE_STEPS), detail="")
     except Exception as e:
         ws.restore_profile(archive)
+        _forget_open_chroma()
         _update_profile_job(job_id, status="error",
                             error=f"{e}\n(Previous creator profile restored.)")
 
 
 @app.post("/onboarding/upload")
 def onboarding_upload(files: List[UploadFile] = File(...),
-                      handle: str = Form(""), niche: str = Form(""),
+                      handle: str = Form(""), niche: str = Form(""), mode: str = Form("replace"),
                       user: User = Depends(auth.get_current_user),
                       ws: Workspace = Depends(current_workspace)):
     """
-    POST /onboarding/upload  multipart: files[], handle, niche
+    POST /onboarding/upload  multipart: files[], handle, niche, mode
+
+    mode "replace" (default) builds the profile from these videos only; "add" keeps the
+    current videos and adds these (videos it already has are skipped).
 
     files may include one captions.csv (columns: file, caption) with the
     creator's caption for each video; Module 1 uses it as each video's title.
@@ -490,6 +577,18 @@ def onboarding_upload(files: List[UploadFile] = File(...),
                             f"({', '.join(sorted(VIDEO_EXTENSIONS))}).")
     if len(videos) > MAX_UPLOAD_VIDEOS:
         raise HTTPException(status_code=400, detail=f"At most {MAX_UPLOAD_VIDEOS} videos.")
+    if mode not in ("replace", "add"):
+        raise HTTPException(status_code=422, detail="mode must be 'replace' or 'add'.")
+    input_dir = ws.creator.input_videos
+    current = [p.name for p in input_dir.iterdir() if p.suffix.lower() in VIDEO_EXTENSIONS] if input_dir.is_dir() else []
+    add = mode == "add" and bool(current) and ws.has_profile()
+    if add:
+        videos = _without_known_videos(videos, input_dir)
+        if not videos:
+            raise HTTPException(status_code=400, detail="These videos are already in your profile.")
+        if len(current) + len(videos) > MAX_PROFILE_VIDEOS:
+            raise HTTPException(status_code=400, detail=f"A profile can have at most {MAX_PROFILE_VIDEOS} videos; "
+                                f"yours has {len(current)}.")
     with _profile_lock:
         if any(j["status"] in ("queued", "running") and j["ownerId"] == user.id
                for j in _profile_jobs.values()):
@@ -500,27 +599,30 @@ def onboarding_upload(files: List[UploadFile] = File(...),
                                  "steps": PROFILE_STEPS, "log": [],
                                  "handle": handle, "niche": niche}
 
-    archive = ws.archive_profile(time.strftime("%Y%m%d-%H%M%S"))
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    archive = ws.backup_profile(stamp) if add else ws.archive_profile(stamp)
+    # uploads are numbered; added ones continue after the highest number in use
+    used = [int(m[1]) for name in current if (m := re.match(r"(\d{1,3})_", name))] if add else []
+    first = max([len(current), *used]) + 1 if add else 1
     ws.write_meta(handle=("@" + handle.strip().lstrip("@")) if handle.strip() else "", niche=niche.strip(),
                   name=user.name, type="experienced")
-    input_dir = ws.creator.input_videos
     try:
-        input_dir.mkdir(parents=True)
-        for i, up in enumerate(videos, start=1):
+        input_dir.mkdir(parents=True, exist_ok=add)
+        for i, up in enumerate(videos, start=first):
             safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(up.filename).name)
             with open(input_dir / f"{i:02d}_{safe}", "wb") as out:
                 shutil.copyfileobj(up.file, out)
         if captions is not None:   # read by module1_style_extraction/profile_stats.load_captions
             data = captions.file.read(MAX_CAPTIONS_BYTES + 1)
             if len(data) <= MAX_CAPTIONS_BYTES:
-                (input_dir / "captions.csv").write_bytes(data)
+                _save_captions(input_dir, data)
     except Exception as e:
         ws.restore_profile(archive)
         _update_profile_job(job_id, status="error", error=f"Saving uploads failed: {e}")
         raise HTTPException(status_code=500, detail=f"Saving uploads failed: {e}")
     _update_profile_job(job_id, detail=f"{len(videos)} video(s) saved")
 
-    _video_executor.submit(_run_profile_job, job_id, archive, ws)
+    _video_executor.submit(_run_profile_job, job_id, archive, ws, add)
     return {"jobId": job_id, "steps": PROFILE_STEPS}
 
 
@@ -623,6 +725,12 @@ def research_trends(body: ResearchRequest, ws: Workspace = Depends(current_works
         with open(ws.creator.text_profile, "r", encoding="utf-8") as f:
             creator_profile = json.load(f)
 
+    try:
+        from pipeline.agents.scripting_agent import load_video_topics
+        creator_profile["video_topics"] = load_video_topics(ws.creator)
+    except Exception as e:       # research still works from recurring_topics
+        print(f"[research] past video topics not loaded: {e}")
+
     languages = body.languages or _research_languages(ws)
     try:
         result = run_research(creator_profile, body.niche, languages=languages)
@@ -657,10 +765,14 @@ def _guard_text(text: str, use_llm: bool = True):
 @app.post("/script/generate")
 def generate_scripts(body: ScriptRequest, ws: Workspace = Depends(current_workspace),
                      meter: Meter = Depends(metered("script"))):
-    """
-    POST /script/generate  { topic, niche, trend? }
+    """POST /script/generate  { topic, niche, trend? } — see _generate_scripts"""
+    return _generate_scripts(body, ws, meter)
 
-    Runs the Scripting Agent's full pipeline once per creator signature hook
+
+def _generate_scripts(body: ScriptRequest, ws: Workspace, meter: Meter, on_progress=None) -> dict:
+    """
+    Runs the content graph (pipeline/graph.py) for the chosen topic: the Fact
+    Agent when the topic is factual, then the Scripting Agent's full pipeline once per creator signature hook
     → 3 variants. Each is written in the creator's voice (real transcripts as
     examples), scored by the measured evaluator (style, timing, structure,
     hook rubric) and rewritten with concrete feedback when below threshold.
@@ -671,7 +783,8 @@ def generate_scripts(body: ScriptRequest, ws: Workspace = Depends(current_worksp
     The A/B/C ablation (no_history vs retrieval_only vs full_pipeline) is a
     research experiment and lives in pipeline/test_scripting_comparison.py.
     """
-    from pipeline.agents.scripting_agent import generate_variants, REGEN_THRESHOLD
+    from pipeline.agents.scripting_agent import REGEN_THRESHOLD
+    from pipeline.graph import run_content_graph
     from pipeline.local_llm import LocalLLMError
     from pipeline.safety import SafetyBlocked
 
@@ -684,7 +797,8 @@ def generate_scripts(body: ScriptRequest, ws: Workspace = Depends(current_worksp
     trend = body.trend or {}
     _guard_text("\n".join(str(x) for x in (body.topic, trend.get("title"), trend.get("suggested_angle")) if x))
     try:
-        results = generate_variants(body.topic, trend=body.trend, profile=creator_profile, paths=ws.creator)
+        results = run_content_graph(creator_profile, body.topic, body.trend, niche=body.niche or "",
+                                    paths=ws.creator, on_progress=on_progress)["scripts"]
     except SafetyBlocked as e:
         raise HTTPException(status_code=422, detail=str(e))
     except LocalLLMError as e:
@@ -700,6 +814,75 @@ def generate_scripts(body: ScriptRequest, ws: Workspace = Depends(current_worksp
         "failed": all(v["overall"] is not None and v["overall"] < passing for v in variants),
         "variants": variants,
     }
+
+
+# ── Research / scripts as background jobs ─────────────────────────────────────
+# Both take minutes. As one long silent request the browser drops them when the
+# network changes (Firefox does, even for localhost, when the Wi-Fi reconnects)
+# and the finished result is lost. So the UI starts a job and polls /jobs/{id}.
+
+AGENT_JOB_KEEP_S = 3600                # finished jobs stay readable this long
+_agent_jobs: dict = {}
+_agent_lock = threading.Lock()
+_agent_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="agent")
+
+
+def _run_agent_job(job_id: str, run, body: BaseModel, ws: Workspace, user_id: str, kind: str, bind):
+    """Background job: run an agent and keep its result or error for polling."""
+    def on_progress(step: int, detail: str = ""):
+        """Save the current step for polling."""
+        with _agent_lock:
+            _agent_jobs[job_id].update(step=step, detail=detail)
+
+    try:
+        with Session(bind=bind) as db:   # the request's own session is closed by now
+            outcome = {"status": "done", "result": run(body, ws, Meter(db, user_id, kind), on_progress)}
+    except HTTPException as e:
+        outcome = {"status": "error", "error": e.detail, "httpStatus": e.status_code}
+    except Exception as e:
+        outcome = {"status": "error", "error": f"{kind.capitalize()} failed: {e}", "httpStatus": 500}
+    with _agent_lock:
+        _agent_jobs[job_id].update(outcome, finishedAt=time.time())
+
+
+def _start_agent_job(run, body: BaseModel, ws: Workspace, meter: Meter) -> dict:
+    """run(body, ws, meter, on_progress) in the background. Asking again while the same
+    request is still running returns that job, so a retry never pays twice."""
+    request_key = (meter.user_id, meter.meter, body.model_dump_json())
+    with _agent_lock:
+        for old_id, job in list(_agent_jobs.items()):
+            if job["status"] == "running" and job["requestKey"] == request_key:
+                return {"jobId": old_id}
+            if job["status"] != "running" and time.time() - job["finishedAt"] > AGENT_JOB_KEEP_S:
+                del _agent_jobs[old_id]
+        job_id = uuid.uuid4().hex[:12]
+        _agent_jobs[job_id] = {"ownerId": meter.user_id, "requestKey": request_key, "status": "running"}
+    _agent_executor.submit(_run_agent_job, job_id, run, body, ws, meter.user_id, meter.meter,
+                           meter.db.get_bind())
+    return {"jobId": job_id}
+
+
+@app.post("/research/start")
+def research_start(body: ResearchRequest, ws: Workspace = Depends(current_workspace),
+                   meter: Meter = Depends(metered("research"))):
+    """POST /research/trends as a background job → { jobId }"""
+    return _start_agent_job(lambda b, w, m, _progress: research_trends(b, w, m), body, ws, meter)
+
+
+@app.post("/script/start")
+def script_start(body: ScriptRequest, ws: Workspace = Depends(current_workspace),
+                 meter: Meter = Depends(metered("script"))):
+    """POST /script/generate as a background job → { jobId }"""
+    return _start_agent_job(_generate_scripts, body, ws, meter)
+
+
+@app.get("/jobs/{job_id}")
+def agent_job(job_id: str, user: User = Depends(auth.get_current_user)):
+    """→ { status: running | done | error, step?, detail?, result?, error?, httpStatus? }"""
+    job = _owned(_agent_jobs, _agent_lock, job_id, user)
+    if not job:
+        raise HTTPException(status_code=404, detail="The server restarted and lost this request. Please try again.")
+    return {k: job[k] for k in ("status", "step", "detail", "result", "error", "httpStatus") if k in job}
 
 
 # ── XML Export ────────────────────────────────────────────────────────────────
@@ -754,6 +937,7 @@ _video_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video")
 
 
 def _update_job(job_id: str, **fields):
+    """Change fields of a video job (thread-safe)."""
     with _video_lock:
         _video_jobs[job_id].update(fields)
 
@@ -793,6 +977,7 @@ def _get_library(ws: Workspace, library_id: str):
 
 
 def _photo_list(library_id: str, folder: Path) -> list[dict]:
+    """Name and URL of every photo in a library."""
     return [{"name": p.name, "url": f"/assets/{library_id}/file/{p.name}"}
             for p in sorted(folder.iterdir()) if p.suffix.lower() in IMAGE_EXTENSIONS]
 
@@ -821,6 +1006,7 @@ def assets_upload(files: List[UploadFile] = File(...), ws: Workspace = Depends(c
 
 @app.get("/assets/{library_id}/file/{name}")
 def assets_file(library_id: str, name: str, ws: Workspace = Depends(current_workspace)):
+    """Serve one of the user's uploaded photos."""
     folder = _library_dir(ws, library_id)
     path = folder / Path(name).name
     if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
@@ -864,6 +1050,7 @@ _VIDEO_STEP = re.compile(r"\[VideoAgent\] (\d+)/\d+ (.*)")
 
 def _render_subprocess(job_id: str, plan: dict, mode: str, ws: Workspace, library_id: str | None,
                        scene_assets: dict | None):
+    """Render a video in the separate video environment (VIDEO_PYTHON)."""
     out_dir = ws.videos_dir / job_id
     return _video_subprocess(job_id, ws, {
         "job_id": job_id, "plan": plan, "mode": mode, "out_dir": str(out_dir),
@@ -908,6 +1095,7 @@ def _video_subprocess(job_id: str, ws: Workspace, payload: dict):
 
 def _run_video_job(job_id: str, plan: dict, mode: str, ws: Workspace, library_id: str | None = None,
                    scene_assets: dict | None = None, refund=None):
+    """Background job: render a video and keep its result or error for polling."""
     from pipeline.video.timeline import to_frontend
 
     _update_job(job_id, status="running")
@@ -980,6 +1168,7 @@ def _finished_render(ws: Workspace, job_id: str) -> Path:
 
 
 def _run_video_edit(job_id: str, source_dir: Path, edit: dict, ws: Workspace):
+    """Background job: re-render a video with one scene changed."""
     from pipeline.video.timeline import to_frontend
 
     _update_job(job_id, status="running")
@@ -1100,6 +1289,7 @@ def video_status(job_id: str, user: User = Depends(auth.get_current_user)):
 
 @app.get("/video/file/{job_id}")
 def video_file(job_id: str, user: User = Depends(auth.get_current_user)):
+    """Serve a finished video to its owner."""
     path = _owned(_video_jobs, _video_lock, job_id, user).get("videoPath")
     if not path or not Path(path).exists():
         raise HTTPException(status_code=404, detail="Video not ready.")

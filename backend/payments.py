@@ -22,14 +22,19 @@ from backend.config import Settings
 
 @dataclass
 class CheckoutLink:
+    """Where to pay, and with which provider."""
+
     url: str              # where the browser goes to pay
     provider: str
 
 
 class PaymentProvider(Protocol):
+    """What every payment provider must offer."""
+
     name: str
     is_demo: bool
 
+    # The page where the user pays for this checkout.
     def checkout_url(self, session_id: str, settings: Settings) -> CheckoutLink: ...
 
 
@@ -39,10 +44,12 @@ class DemoProvider:
     is_demo = True
 
     def checkout_url(self, session_id: str, settings: Settings) -> CheckoutLink:
+        """The app's own demo checkout page."""
         return CheckoutLink(url=f"{settings.frontend_url}/checkout/demo?session={session_id}", provider=self.name)
 
 
 def get_provider() -> PaymentProvider:
+    """The provider chosen by PAYMENT_PROVIDER."""
     name = os.getenv("PAYMENT_PROVIDER", "demo").strip().lower()
     if name == "demo":
         return DemoProvider()

@@ -44,6 +44,7 @@ def json_chain(template: str, temperature: float, max_tokens: int, model: str | 
     prompt = ChatPromptTemplate.from_template(template)
 
     def call(value):
+        """Send the filled-in prompt to the LLM and return its JSON."""
         text = value.to_messages()[-1].content
         num_ctx = _context_for(text, max_tokens)
         extra = {"num_ctx": num_ctx} if num_ctx else {}

@@ -14,6 +14,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Create the subscription, usage and checkout tables."""
     op.create_table(
         "subscriptions",
         sa.Column("id", sa.String(32), primary_key=True),
@@ -59,6 +60,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Drop them."""
     op.drop_table("checkout_sessions")
     op.drop_table("usage_events")
     op.drop_index("ix_subscriptions_user_id", table_name="subscriptions")

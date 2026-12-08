@@ -28,6 +28,7 @@ DATA_DIR = Path(os.getenv("VIRALHOOK_DATA_DIR", ROOT / "data"))
 
 
 def _flag(name: str, default: bool) -> bool:
+    """Read an on/off environment variable."""
     value = os.getenv(name)
     return default if value is None else value.strip().lower() in ("1", "true", "yes", "on")
 
@@ -45,6 +46,8 @@ def _dev_jwt_secret() -> str:
 
 @dataclass(frozen=True)
 class Settings:
+    """All settings of the product backend."""
+
     env: str
     database_url: str
     jwt_secret: str
@@ -64,11 +67,13 @@ class Settings:
 
     @property
     def production(self) -> bool:
+        """True when APP_ENV is "production"."""
         return self.env == "production"
 
 
 @lru_cache
 def get_settings() -> Settings:
+    """Read the settings from the environment; production refuses to start without a JWT secret."""
     env = os.getenv("APP_ENV", "development").strip().lower()
     secret = os.getenv("JWT_SECRET", "").strip()
     if not secret:

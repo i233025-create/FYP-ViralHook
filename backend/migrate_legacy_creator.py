@@ -55,6 +55,7 @@ def copy_legacy_into(user_id: str, force: bool = False) -> list[str]:
 
 
 def main():
+    """Command line: copy the old profile into one user's workspace."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--email", required=True, help="the account that receives the profile")
     parser.add_argument("--force", action="store_true", help="replace an existing profile (it is archived)")

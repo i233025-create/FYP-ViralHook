@@ -18,14 +18,18 @@ from backend.db import Base
 
 
 def utcnow() -> datetime:
+    """The current time in UTC."""
     return datetime.now(timezone.utc)
 
 
 def new_id() -> str:
+    """A random 32-character id."""
     return uuid.uuid4().hex
 
 
 class User(Base):
+    """One account."""
+
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
@@ -41,6 +45,7 @@ class User(Base):
 
     @property
     def email_verified(self) -> bool:
+        """True once the user opened the verification link."""
         return self.email_verified_at is not None
 
 

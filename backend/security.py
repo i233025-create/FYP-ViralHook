@@ -29,10 +29,12 @@ MAX_PASSWORD_LENGTH = 128  # argon2 handles any length; this caps abuse
 
 
 def hash_password(password: str) -> str:
+    """Hash a password with argon2id."""
     return _hasher.hash(password)
 
 
 def verify_password(password_hash: str, password: str) -> bool:
+    """True if the password matches the stored hash."""
     try:
         return _hasher.verify(password_hash, password)
     except (VerifyMismatchError, VerificationError, InvalidHashError):
@@ -40,6 +42,7 @@ def verify_password(password_hash: str, password: str) -> bool:
 
 
 def needs_rehash(password_hash: str) -> bool:
+    """True if the hash was made with older settings."""
     return _hasher.check_needs_rehash(password_hash)
 
 
@@ -69,6 +72,7 @@ def as_utc(dt: datetime) -> datetime:
 # ─── Access tokens (JWT) ──────────────────────────────────────────────────────
 
 def create_access_token(user_id: str, settings: Settings) -> str:
+    """A short-lived signed token (JWT) for the user."""
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
@@ -93,8 +97,10 @@ def decode_access_token(token: str, settings: Settings) -> str | None:
 # ─── Opaque tokens ────────────────────────────────────────────────────────────
 
 def new_token() -> str:
+    """A random secret for sessions and email links."""
     return secrets.token_urlsafe(32)
 
 
 def token_hash(token: str) -> str:
+    """SHA-256 of a token; only this is stored."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()

@@ -55,6 +55,7 @@ _ocr = None
 
 
 def _get_ocr():
+    """The OCR model, loaded on first use."""
     global _ocr
     if _ocr is None:
         from rapidocr_onnxruntime import RapidOCR
@@ -63,6 +64,7 @@ def _get_ocr():
 
 
 def _letters(text: str) -> str:
+    """Only the letters a-z of a text."""
     return re.sub(r"[^a-z]", "", text.lower())
 
 
@@ -80,6 +82,7 @@ _RGB = np.array([PALETTE[n] for n in _NAMES], dtype=float)
 
 
 def nearest_colour(rgb) -> str:
+    """Name of the palette colour closest to an RGB value."""
     rgb = np.asarray(rgb, dtype=float)
     return min(PALETTE, key=lambda n: float(np.sum((rgb - PALETTE[n]) ** 2)))
 

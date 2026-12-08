@@ -30,10 +30,12 @@ HUES = [(15, "red"), (40, "orange"), (65, "yellow"), (160, "green"), (195, "cyan
 
 
 def _hue_name(deg: float) -> str:
+    """Colour name of a hue angle."""
     return next(name for bound, name in HUES if deg < bound)
 
 
 def measure_tone(frame_paths: list[str]) -> dict:
+    """Brightness, saturation and main colours of one video's frames."""
     if not frame_paths:
         return {}
     idx = np.linspace(0, len(frame_paths) - 1, min(MAX_FRAMES, len(frame_paths))).round().astype(int)
@@ -58,6 +60,7 @@ def measure_tone(frame_paths: list[str]) -> dict:
 
 
 def aggregate_tone(per_video: list[dict]) -> dict:
+    """Combine the per-video measurements into the creator's usual tone."""
     measured = [t for t in per_video if t and "brightness" in t]
     if not measured:
         return {}

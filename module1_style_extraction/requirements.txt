@@ -17,6 +17,7 @@ yt-dlp==2024.3.10               # Robust YouTube downloader, actively maintained
 langchain==0.1.20               # Core LangChain framework (LCEL, chains, etc.)
 langchain-community==0.0.38     # Community integrations (ChromaDB wrapper, etc.)
 # (no langchain-groq: LLM calls go through pipeline/local_llm.py — Ollama by default)
+langgraph==0.0.51               # pipeline/graph.py; newest that works with langchain-core 0.1.x
 langchain-huggingface==0.0.3    # HuggingFace embeddings integration
 
 # ─── Vector Store ────────────────────────────────────────────────────────────

@@ -91,6 +91,7 @@ _WORKSPACE = _os.getenv("VIRALHOOK_WORKSPACE", "").strip()
 
 
 def _ws(name: str, default: str) -> str:
+    """A path inside the user's workspace, or the default path without one."""
     return _os.path.join(_WORKSPACE, name) if _WORKSPACE else default
 
 

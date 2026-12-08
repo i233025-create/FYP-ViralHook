@@ -14,6 +14,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Create the user, session, email token and login attempt tables."""
     op.create_table(
         "users",
         sa.Column("id", sa.String(32), primary_key=True),
@@ -65,6 +66,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Drop them."""
     op.drop_table("login_attempts")
     op.drop_table("email_tokens")
     op.drop_table("refresh_sessions")

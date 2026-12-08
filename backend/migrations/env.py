@@ -13,10 +13,12 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
+    """The database URL to migrate."""
     return config.get_main_option("sqlalchemy.url") or get_settings().database_url
 
 
 def run_migrations_offline() -> None:
+    """Write the migration SQL without connecting to a database."""
     context.configure(url=_url(), target_metadata=target_metadata, literal_binds=True,
                       render_as_batch=True)
     with context.begin_transaction():
@@ -24,6 +26,7 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    """Run the migrations on the database."""
     engine = make_engine(_url())
     with engine.connect() as connection:
         # render_as_batch: lets ALTER-style migrations work on SQLite too

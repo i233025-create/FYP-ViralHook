@@ -60,12 +60,14 @@ Describe only what you can see. Do not name real people."""
 
 
 def visual_read_enabled() -> bool:
+    """False when VISUAL_READ is off."""
     return os.getenv("VISUAL_READ", "on").strip().lower() not in ("off", "0", "false", "no")
 
 
 # ─── Frames ───────────────────────────────────────────────────────────────────
 
 def _duration(video: str | Path) -> float:
+    """Length of a video in seconds (ffprobe)."""
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                           str(video)], capture_output=True, text=True, timeout=60).stdout.strip()
     try:
@@ -115,6 +117,7 @@ _ocr = None
 
 
 def _get_ocr():
+    """The OCR model, loaded on first use."""
     global _ocr
     if _ocr is None:
         from rapidocr_onnxruntime import RapidOCR
@@ -156,6 +159,7 @@ def merge_lines(readings: list[list[tuple[str, float]]]) -> list[str]:
 
 
 def read_text(frames: list[Path]) -> list[str]:
+    """The on-screen text in the frames, merged into lines."""
     ocr = _get_ocr()
     readings = []
     for f in frames:
@@ -167,6 +171,7 @@ def read_text(frames: list[Path]) -> list[str]:
 # ─── Scenes (vision model) ────────────────────────────────────────────────────
 
 def _image_b64(path: Path) -> str:
+    """A frame as a small base64 JPEG, for the vision model."""
     from PIL import Image
 
     img = Image.open(path).convert("RGB")

@@ -64,6 +64,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 # ─── Schemas ──────────────────────────────────────────────────────────────────
 
 class UserOut(BaseModel):
+    """The user as the API returns it (no password hash)."""
+
     id: str
     email: str
     name: str
@@ -72,15 +74,20 @@ class UserOut(BaseModel):
 
     @classmethod
     def of(cls, user: User) -> "UserOut":
+        """Build it from a database user."""
         return cls(id=user.id, email=user.email, name=user.name,
                    emailVerified=user.email_verified, createdAt=as_utc(user.created_at))
 
 
 class UserResponse(BaseModel):
+    """Response body: { user }."""
+
     user: UserOut
 
 
 class SignupIn(BaseModel):
+    """Request body of POST /auth/signup."""
+
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     password: str = Field(max_length=MAX_PASSWORD_LENGTH)
@@ -88,6 +95,7 @@ class SignupIn(BaseModel):
     @field_validator("name")
     @classmethod
     def _strip_name(cls, v: str) -> str:
+        """Collapse extra spaces; an empty name is refused."""
         v = " ".join(v.split())
         if not v:
             raise ValueError("Name is required.")
@@ -95,24 +103,34 @@ class SignupIn(BaseModel):
 
 
 class LoginIn(BaseModel):
+    """Request body of POST /auth/login."""
+
     email: EmailStr
     password: str = Field(max_length=MAX_PASSWORD_LENGTH)
 
 
 class TokenIn(BaseModel):
+    """Request body with the token from an email link."""
+
     token: str = Field(min_length=10, max_length=200)
 
 
 class EmailIn(BaseModel):
+    """Request body with only an email address."""
+
     email: EmailStr
 
 
 class ResetIn(BaseModel):
+    """Request body of POST /auth/reset-password."""
+
     token: str = Field(min_length=10, max_length=200)
     password: str = Field(max_length=MAX_PASSWORD_LENGTH)
 
 
 class ChangePasswordIn(BaseModel):
+    """Request body of POST /auth/change-password."""
+
     current_password: str = Field(max_length=MAX_PASSWORD_LENGTH)
     new_password: str = Field(max_length=MAX_PASSWORD_LENGTH)
 
@@ -120,10 +138,12 @@ class ChangePasswordIn(BaseModel):
 # ─── Dependencies ─────────────────────────────────────────────────────────────
 
 def settings_dep() -> Settings:
+    """FastAPI dependency: the app settings."""
     return get_settings()
 
 
 def mailer_dep(settings: Settings = Depends(settings_dep)) -> mail.Mailer:
+    """FastAPI dependency: the mailer (tests replace it)."""
     return mail.get_mailer(settings)
 
 
@@ -139,6 +159,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db),
 
 
 def require_verified(user: User = Depends(get_current_user)) -> User:
+    """Dependency: the signed-in user, or 403 if their email is not verified."""
     if not user.email_verified:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Please verify your email address first.")
     return user
@@ -150,6 +171,7 @@ def install_origin_guard(app, settings: Settings | None = None) -> None:
 
     @app.middleware("http")
     async def _origin_guard(request: Request, call_next):
+        """Refuse a state-changing request that comes from another website."""
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             origin = request.headers.get("origin")
             if origin and origin.rstrip("/") not in allowed:
@@ -160,6 +182,7 @@ def install_origin_guard(app, settings: Settings | None = None) -> None:
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
 def _client_ip(request: Request) -> str:
+    """The caller's IP address, or "" if unknown."""
     return request.client.host if request.client else ""
 
 
@@ -171,6 +194,7 @@ def _refresh_path(request: Request) -> str:
 
 def _set_session_cookies(response: Response, request: Request, access: str, refresh: str,
                          settings: Settings) -> None:
+    """Put the access and refresh tokens in httpOnly cookies."""
     common = {"httponly": True, "secure": settings.cookie_secure, "samesite": "lax"}
     response.set_cookie(ACCESS_COOKIE, access, max_age=settings.access_token_minutes * 60, path="/", **common)
     response.set_cookie(REFRESH_COOKIE, refresh, max_age=settings.refresh_token_days * 86400,
@@ -178,6 +202,7 @@ def _set_session_cookies(response: Response, request: Request, access: str, refr
 
 
 def _clear_session_cookies(response: Response, request: Request, settings: Settings) -> None:
+    """Delete both session cookies."""
     common = {"httponly": True, "secure": settings.cookie_secure, "samesite": "lax"}
     response.delete_cookie(ACCESS_COOKIE, path="/", **common)
     response.delete_cookie(REFRESH_COOKIE, path=_refresh_path(request), **common)
@@ -185,6 +210,7 @@ def _clear_session_cookies(response: Response, request: Request, settings: Setti
 
 def _start_session(db: Session, user: User, request: Request, response: Response,
                    settings: Settings) -> RefreshSession:
+    """Create a refresh session for the user and set its cookies."""
     raw = new_token()
     session = RefreshSession(
         user_id=user.id, token_hash=token_hash(raw),
@@ -198,12 +224,14 @@ def _start_session(db: Session, user: User, request: Request, response: Response
 
 
 def _revoke_all_sessions(db: Session, user_id: str) -> None:
+    """Sign the user out on every device."""
     db.execute(update(RefreshSession)
                .where(RefreshSession.user_id == user_id, RefreshSession.revoked_at.is_(None))
                .values(revoked_at=utcnow()))
 
 
 def _issue_email_token(db: Session, user: User, purpose: str, lifetime: timedelta) -> str:
+    """Create a one-time token for an email link; older unused ones stop working."""
     # Only the newest link of a kind works: older unused ones are retired.
     db.execute(update(EmailToken)
                .where(EmailToken.user_id == user.id, EmailToken.purpose == purpose,
@@ -216,6 +244,7 @@ def _issue_email_token(db: Session, user: User, purpose: str, lifetime: timedelt
 
 
 def _consume_email_token(db: Session, raw: str, purpose: str) -> User:
+    """Use up an email token and return its user; an error if it is invalid, used or expired."""
     row = db.scalar(select(EmailToken).where(EmailToken.token_hash == token_hash(raw),
                                              EmailToken.purpose == purpose))
     if row is None or row.used_at is not None or as_utc(row.expires_at) < utcnow():
@@ -228,12 +257,14 @@ def _consume_email_token(db: Session, raw: str, purpose: str) -> User:
 
 
 def _send_verification(db: Session, user: User, mailer: mail.Mailer, settings: Settings) -> None:
+    """Email the user a link that verifies their address."""
     raw = _issue_email_token(db, user, "verify", timedelta(hours=settings.verify_token_hours))
     link = f"{settings.frontend_url}/verify-email?token={raw}"
     mailer.send(mail.verify_email_message(user.email, user.name, link, settings.verify_token_hours))
 
 
 def _check_throttle(db: Session, email: str, ip: str, settings: Settings) -> None:
+    """Block sign-in attempts after too many recent failures for this email or IP."""
     since = utcnow() - timedelta(minutes=settings.failure_window_minutes)
     by_email = db.scalar(select(func.count()).select_from(LoginAttempt)
                          .where(LoginAttempt.email == email, LoginAttempt.at >= since))
@@ -246,6 +277,7 @@ def _check_throttle(db: Session, email: str, ip: str, settings: Settings) -> Non
 
 
 def _normalise_email(email: str) -> str:
+    """Trim and lower-case an email address."""
     return email.strip().lower()
 
 
@@ -254,6 +286,7 @@ def _normalise_email(email: str) -> str:
 @router.post("/signup", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def signup(body: SignupIn, request: Request, response: Response, db: Session = Depends(get_db),
            settings: Settings = Depends(settings_dep), mailer: mail.Mailer = Depends(mailer_dep)):
+    """Create an account, email a verification link and sign the user in."""
     email = _normalise_email(body.email)
     problem = password_problem(body.password, email)
     if problem:
@@ -272,6 +305,7 @@ def signup(body: SignupIn, request: Request, response: Response, db: Session = D
 @router.post("/login", response_model=UserResponse)
 def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db),
           settings: Settings = Depends(settings_dep)):
+    """Check the email and password, then start a session."""
     email, ip = _normalise_email(body.email), _client_ip(request)
     _check_throttle(db, email, ip, settings)
     user = db.scalar(select(User).where(User.email == email))
@@ -292,7 +326,9 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
 @router.post("/refresh", response_model=UserResponse)
 def refresh(request: Request, response: Response, db: Session = Depends(get_db),
             settings: Settings = Depends(settings_dep)):
+    """Swap the refresh token for a new pair of session cookies."""
     def expired(clear: bool = True) -> JSONResponse:
+        """The 401 answer for a session that cannot be renewed."""
         failure = JSONResponse({"detail": "Session expired. Please sign in again."}, status_code=401)
         if clear:
             _clear_session_cookies(failure, request, settings)
@@ -325,6 +361,7 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db),
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(settings_dep)):
+    """End this browser's session."""
     raw = request.cookies.get(REFRESH_COOKIE)
     if raw:
         db.execute(update(RefreshSession)
@@ -339,6 +376,7 @@ def logout(request: Request, db: Session = Depends(get_db), settings: Settings =
 @router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
 def logout_all(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db),
                settings: Settings = Depends(settings_dep)):
+    """End the user's sessions on every device."""
     _revoke_all_sessions(db, user.id)
     db.commit()
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -348,11 +386,13 @@ def logout_all(request: Request, user: User = Depends(get_current_user), db: Ses
 
 @router.get("/me", response_model=UserResponse)
 def me(user: User = Depends(get_current_user)):
+    """The signed-in user."""
     return {"user": UserOut.of(user)}
 
 
 @router.post("/verify-email", response_model=UserResponse)
 def verify_email(body: TokenIn, db: Session = Depends(get_db)):
+    """Mark the email as verified, using the token from the link."""
     user = _consume_email_token(db, body.token, "verify")
     if user.email_verified_at is None:
         user.email_verified_at = utcnow()
@@ -363,6 +403,7 @@ def verify_email(body: TokenIn, db: Session = Depends(get_db)):
 @router.post("/resend-verification", status_code=status.HTTP_202_ACCEPTED)
 def resend_verification(user: User = Depends(get_current_user), db: Session = Depends(get_db),
                         settings: Settings = Depends(settings_dep), mailer: mail.Mailer = Depends(mailer_dep)):
+    """Send the verification email again, if it is still needed."""
     if not user.email_verified:
         _send_verification(db, user, mailer, settings)
         db.commit()
@@ -372,6 +413,7 @@ def resend_verification(user: User = Depends(get_current_user), db: Session = De
 @router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
 def forgot_password(body: EmailIn, request: Request, db: Session = Depends(get_db),
                     settings: Settings = Depends(settings_dep), mailer: mail.Mailer = Depends(mailer_dep)):
+    """Email a reset link; the answer is the same whether or not the account exists."""
     email = _normalise_email(body.email)
     _check_throttle(db, email, _client_ip(request), settings)
     user = db.scalar(select(User).where(User.email == email))
@@ -389,6 +431,7 @@ def forgot_password(body: EmailIn, request: Request, db: Session = Depends(get_d
 @router.post("/reset-password", status_code=status.HTTP_204_NO_CONTENT)
 def reset_password(body: ResetIn, request: Request, db: Session = Depends(get_db),
                    settings: Settings = Depends(settings_dep)):
+    """Set a new password with the token from the reset link."""
     user = _consume_email_token(db, body.token, "reset")
     problem = password_problem(body.password, user.email)
     if problem:
@@ -407,6 +450,7 @@ def reset_password(body: ResetIn, request: Request, db: Session = Depends(get_db
 @router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
 def change_password(body: ChangePasswordIn, request: Request, user: User = Depends(get_current_user),
                     db: Session = Depends(get_db), settings: Settings = Depends(settings_dep)):
+    """Change the password of a signed-in user who knows the current one."""
     if not verify_password(user.password_hash, body.current_password):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Current password is wrong.")
     problem = password_problem(body.new_password, user.email)

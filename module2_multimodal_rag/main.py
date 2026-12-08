@@ -69,7 +69,21 @@ def _module1_videos() -> dict:
         console.print(f"[yellow]⚠ Module 1 data not available ({e}); transcribing here.[/yellow]")
         return {}
 
-def main():
+
+def _saved_points() -> dict:
+    """Points of the last run's snapshot by video file name."""
+    try:
+        points = json.loads(_PATHS.qdrant_snapshot.read_text(encoding="utf-8"))["points"]
+        return {Path(p["payload"]["video_path"]).name: p for p in points}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def main(add: bool = False):
+    """
+    Command line: analyse every input video and write the multimodal profile.
+    add (--add): videos analysed in the last run keep their measurements.
+    """
     console.print(Panel.fit(
         "[bold cyan]Module 2: Multimodal RAG Pipeline[/bold cyan]\n"
         "  → Transcription:   reused from Module 1 (ChromaDB)\n"
@@ -121,6 +135,7 @@ def main():
 
     from module2_multimodal_rag.multimodal_profiler import (
         process_video,
+        reuse_video,
         build_multimodal_creator_profile,
     )
 
@@ -128,13 +143,24 @@ def main():
     console.print(f"[green]✓ Module 1 transcripts + profiles found for "
                   f"{sum(1 for v in video_files if v.name in module1)}/{len(video_files)} video(s)[/green]")
 
-    all_results = []
-    for idx, video_path in enumerate(video_files, start=1):
-        console.rule(f"[bold]Video {idx}/{len(video_files)}: {video_path.name}[/bold]")
+    saved = _saved_points() if add else {}
+    all_results, new_files = [], []
+    for video_path in video_files:
+        point = saved.get(video_path.name)
+        result = reuse_video(point, module1.get(video_path.name), qdrant_client) if point else None
+        if result:
+            all_results.append(result)
+        else:
+            new_files.append(video_path)
+    if add:
+        console.print(f"[green]✓ {len(all_results)} video(s) already analysed, {len(new_files)} to analyse[/green]")
+
+    for idx, video_path in enumerate(new_files, start=1):
+        console.rule(f"[bold]Video {idx}/{len(new_files)}: {video_path.name}[/bold]")
         result = process_video(
             video_path=str(video_path),
             video_index=idx,
-            total_videos=len(video_files),
+            total_videos=len(new_files),
             qdrant_client=qdrant_client,
             groq_api_key=groq_api_key,
             whisper_model_size=WHISPER_MODEL,
@@ -214,4 +240,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(add="--add" in sys.argv[1:])

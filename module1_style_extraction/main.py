@@ -27,6 +27,7 @@ Pipeline Stages:
 
 Run with:
   python main.py
+  python main.py --add         # only the videos not in ChromaDB yet; the profile covers all of them
   python main.py --reprofile   # redo stages 2-4 from the stored transcripts (no Whisper)
 
 Prerequisites:
@@ -212,6 +213,7 @@ def print_video_summary(profile: dict, video_index: int) -> None:
 
 
 def _native_whisper_model() -> str:
+    """Whisper model for the original language: large-v3 on a GPU, else medium."""
     if NATIVE_WHISPER_MODEL != "auto":
         return NATIVE_WHISPER_MODEL
     try:
@@ -251,7 +253,7 @@ def native_transcripts(source: str, transcript_en: str, spoken_language: str,
     return transcript_ur, transcript_roman
 
 
-def main(reprofile: bool = False) -> None:
+def main(reprofile: bool = False, add: bool = False) -> None:
     """
     Main orchestration function — runs the full pipeline end-to-end.
 
@@ -310,14 +312,15 @@ def main(reprofile: bool = False) -> None:
             if profile:
                 per_video_profiles.append(profile)
     else:
-        video_sources, per_video_profiles = transcribe_and_profile(video_chain, vector_store, captions)
+        video_sources, per_video_profiles = transcribe_and_profile(video_chain, vector_store, captions, add)
     synthesise(creator_chain, vector_store, per_video_profiles, video_sources)
 
 
 def profile_and_store(video_chain, vector_store, idx: int, total: int, source: str, transcript: str,
                       language: str, transcript_ur: str, transcript_roman: str, title: str,
-                      visual: dict | None = None) -> dict | None:
-    """Stages 2 + 3 for one video: its profile (LLM) and its ChromaDB entry. None = failed."""
+                      visual: dict | None = None, store_index: int | None = None) -> dict | None:
+    """Stages 2 + 3 for one video: its profile (LLM) and its ChromaDB entry. None = failed.
+    store_index: its number in ChromaDB, when that is not its place in this run (idx)."""
     console.print(
         f"\n[bold cyan]▶ STAGE 2 — Profile Extraction[/bold cyan] "
         f"[dim](Video {idx}/{total})[/dim]"
@@ -345,15 +348,18 @@ def profile_and_store(video_chain, vector_store, idx: int, total: int, source: s
         f"[dim](Video {idx}/{total})[/dim]"
     )
     try:
-        store_video_profile(vector_store, profile, idx, transcript=transcript, language=language,
+        store_video_profile(vector_store, profile, store_index or idx, transcript=transcript, language=language,
                             transcript_ur=transcript_ur, transcript_roman=transcript_roman)
     except Exception as e:
         console.print(f"  [red]✗ ChromaDB storage failed: {e}[/red]")
     return profile
 
 
-def transcribe_and_profile(video_chain, vector_store, captions: dict) -> tuple[list, list]:
-    """Stages 1-3 for every video. Returns (video sources, per-video profiles)."""
+def transcribe_and_profile(video_chain, vector_store, captions: dict, add: bool = False) -> tuple[list, list]:
+    """
+    Stages 1-3 for every video. Returns (video sources, per-video profiles).
+    add: videos already in ChromaDB keep their stored profile; only the others are analysed.
+    """
 
     # ─── STAGES 1 + 2 + 3: Per-Video Processing Loop ──────────────────────────
     # We process videos SEQUENTIALLY (not in parallel) for two reasons:
@@ -379,14 +385,20 @@ def transcribe_and_profile(video_chain, vector_store, captions: dict) -> tuple[l
         style="cyan"
     ))
 
-    per_video_profiles = []
+    stored = stored_videos(vector_store) if add else []
+    known = {os.path.basename(v["video_url"]): v["profile"] for v in stored if v["profile"].get("topic")}
+    per_video_profiles = [known[os.path.basename(s)] for s in video_sources if os.path.basename(s) in known]
+    new_sources = [s for s in video_sources if os.path.basename(s) not in known]
+    reused, last_index = len(per_video_profiles), max([v["index"] for v in stored], default=0)
+    if add:
+        console.print(f"  [green]✓ {reused} video(s) already analysed, {len(new_sources)} new[/green]")
 
-    for idx, source in enumerate(video_sources, start=1):
+    for idx, source in enumerate(new_sources, start=1):
 
         # ── STAGE 1: Transcription ────────────────────────────────────────────
         console.print(
             f"\n[bold cyan]▶ STAGE 1 — Transcription[/bold cyan] "
-            f"[dim](Video {idx}/{len(video_sources)})[/dim]"
+            f"[dim](Video {idx}/{len(new_sources)})[/dim]"
         )
 
         try:
@@ -395,7 +407,7 @@ def transcribe_and_profile(video_chain, vector_store, captions: dict) -> tuple[l
                 transcript = process_local_video(
                     video_path=source,
                     video_index=idx,
-                    total=len(video_sources),
+                    total=len(new_sources),
                     model_size=WHISPER_MODEL,
                     language=WHISPER_LANGUAGE,
                     task=WHISPER_TASK,
@@ -405,7 +417,7 @@ def transcribe_and_profile(video_chain, vector_store, captions: dict) -> tuple[l
                 transcript = process_video(
                     url=source,
                     video_index=idx,
-                    total=len(video_sources),
+                    total=len(new_sources),
                     output_dir=TEMP_AUDIO_DIR,
                     model_size=WHISPER_MODEL,
                     language=WHISPER_LANGUAGE,
@@ -445,23 +457,23 @@ def transcribe_and_profile(video_chain, vector_store, captions: dict) -> tuple[l
                           f"setting: {visual.get('setting') or '-'} | people: {visual.get('people') or '-'}[/dim]")
 
         # ── STAGES 2 + 3: Per-video profile + ChromaDB storage ────────────────
-        profile = profile_and_store(video_chain, vector_store, idx, len(video_sources), source,
+        profile = profile_and_store(video_chain, vector_store, idx, len(new_sources), source,
                                     transcript, transcriber.last_language, transcript_ur,
-                                    transcript_roman, video_title(source, captions), visual)
+                                    transcript_roman, video_title(source, captions), visual, last_index + idx)
         if profile is None:
             continue
         per_video_profiles.append(profile)
 
         # ── Rate limit guard ──────────────────────────────────────────────────
-        if idx < len(video_sources):
+        if idx < len(new_sources):
             console.print(
                 f"\n  [dim]⏳ Waiting {API_CALL_DELAY}s "
                 f"(LLM rate limit guard)...[/dim]"
             )
             time.sleep(API_CALL_DELAY)
 
-    # Abort if no profiles were successfully extracted
-    if not per_video_profiles:
+    # Abort if no (new) profiles were successfully extracted
+    if len(per_video_profiles) == reused:
         console.print(
             "\n[bold red]✗ No video profiles were extracted. "
             "Check your video files and LLM setup.[/bold red]"
@@ -547,4 +559,4 @@ def synthesise(creator_chain, vector_store, per_video_profiles: list, video_sour
 if __name__ == "__main__":
     # --reprofile: redo the profiles from the transcripts already in ChromaDB
     # (after a prompt change) without running Whisper again.
-    main(reprofile="--reprofile" in sys.argv[1:])
+    main(reprofile="--reprofile" in sys.argv[1:], add="--add" in sys.argv[1:])

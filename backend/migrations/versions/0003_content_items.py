@@ -14,6 +14,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Create the content library table."""
     op.create_table(
         "content_items",
         sa.Column("id", sa.String(32), primary_key=True),
@@ -38,5 +39,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Drop it."""
     op.drop_index("ix_content_items_user_created", table_name="content_items")
     op.drop_table("content_items")

@@ -24,6 +24,8 @@ METER_LABELS = {
 
 @dataclass(frozen=True)
 class Plan:
+    """One subscription plan: prices, limits and features."""
+
     id: str
     name: str
     tagline: str
@@ -36,9 +38,11 @@ class Plan:
     highlight: bool = False                        # "most popular" on the pricing page
 
     def limit(self, meter: str) -> int | None:
+        """The plan's limit for a meter (None = unlimited)."""
         return self.limits.get(meter, 0)
 
     def public(self) -> dict:
+        """The plan as the pricing page gets it."""
         return {
             "id": self.id, "name": self.name, "tagline": self.tagline, "highlight": self.highlight,
             "prices": {

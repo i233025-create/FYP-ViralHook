@@ -49,6 +49,8 @@ MAX_HASHTAGS = 6
 # ─── Shapes ────────────────────────────────────────────────────────────────────
 
 class ContentCreate(BaseModel):
+    """Request body that saves a script as a draft."""
+
     title: str = Field(min_length=1, max_length=255)
     topic: str = Field(default="", max_length=255)
     niche: str = Field(default="", max_length=80)
@@ -58,6 +60,8 @@ class ContentCreate(BaseModel):
 
 
 class ContentUpdate(BaseModel):
+    """Request body with the draft fields to change."""
+
     plan: dict | None = None
     caption: str | None = Field(default=None, max_length=MAX_CAPTION)
     videoJobId: str | None = Field(default=None, max_length=32)
@@ -65,24 +69,31 @@ class ContentUpdate(BaseModel):
 
 
 class ScheduleRequest(BaseModel):
+    """Request body that schedules a post."""
+
     contentId: str
     caption: str = Field(default="", max_length=MAX_CAPTION)
     scheduledAt: datetime
 
 
 class PostedRequest(BaseModel):
+    """Request body that marks a video as posted."""
+
     contentId: str
     caption: str = Field(default="", max_length=MAX_CAPTION)
     postUrl: str = Field(default="", max_length=500)
 
 
 class CaptionRequest(BaseModel):
+    """Request body for an Instagram caption."""
+
     topic: str = Field(default="", max_length=255)
     script: list[str] = Field(default_factory=list)
     niche: str = Field(default="", max_length=80)
 
 
 def _iso(dt: datetime | None) -> str | None:
+    """A date as ISO text with its timezone."""
     if dt is None:
         return None
     if dt.tzinfo is None:            # SQLite returns naive datetimes; they were stored as UTC
@@ -91,6 +102,7 @@ def _iso(dt: datetime | None) -> str | None:
 
 
 def _display_date(item: ContentItem) -> str:
+    """The date shown in the library: published, else scheduled, else created."""
     when = item.published_at or item.scheduled_at or item.created_at
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
@@ -98,6 +110,7 @@ def _display_date(item: ContentItem) -> str:
 
 
 def item_out(item: ContentItem) -> dict:
+    """A library item as the API returns it."""
     return {
         "id": item.id,
         "title": item.title,
@@ -120,6 +133,7 @@ def item_out(item: ContentItem) -> dict:
 
 
 def status_counts(db: Session, user_id: str) -> dict[str, int]:
+    """How many of the user's items have each status."""
     rows = db.execute(select(ContentItem.status, func.count()).where(ContentItem.user_id == user_id)
                       .group_by(ContentItem.status)).all()
     counts = {s: 0 for s in STATUSES}
@@ -128,6 +142,7 @@ def status_counts(db: Session, user_id: str) -> dict[str, int]:
 
 
 def _own_item(db: Session, user: User, content_id: str) -> ContentItem:
+    """The user's item, or 404 (also for someone else's item)."""
     item = db.get(ContentItem, content_id)
     if item is None or item.user_id != user.id:      # someone else's item looks missing
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Content not found.")
@@ -138,6 +153,7 @@ def _own_item(db: Session, user: User, content_id: str) -> ContentItem:
 
 @router.get("/content")
 def list_content(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The user's library, newest first."""
     items = db.scalars(select(ContentItem).where(ContentItem.user_id == user.id)
                        .order_by(ContentItem.created_at.desc())).all()
     return {"history": [item_out(i) for i in items], "counts": status_counts(db, user.id)}
@@ -145,6 +161,7 @@ def list_content(user: User = Depends(get_current_user), db: Session = Depends(g
 
 @router.post("/content", status_code=status.HTTP_201_CREATED)
 def create_content(body: ContentCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Save a script and its production plan as a draft."""
     item = ContentItem(user_id=user.id, title=body.title.strip(), topic=body.topic.strip(),
                        niche=body.niche.strip(), hook_type=body.hookType, overall=body.overall,
                        plan=body.plan)
@@ -156,6 +173,7 @@ def create_content(body: ContentCreate, user: User = Depends(get_current_user), 
 @router.patch("/content/{content_id}")
 def update_content(content_id: str, body: ContentUpdate, user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
+    """Change a draft's plan, caption, video or export flag."""
     item = _own_item(db, user, content_id)
     if body.plan is not None:
         item.plan = body.plan
@@ -173,6 +191,7 @@ def update_content(content_id: str, body: ContentUpdate, user: User = Depends(ge
 
 @router.delete("/content/{content_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_content(content_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Delete one of the user's items."""
     db.delete(_own_item(db, user, content_id))
     db.commit()
 
@@ -180,12 +199,14 @@ def delete_content(content_id: str, user: User = Depends(get_current_user), db: 
 # ─── Publishing ────────────────────────────────────────────────────────────────
 
 def _initials(text: str) -> str:
+    """Up to two initials for the avatar."""
     words = re.findall(r"[A-Za-z0-9]+", text)
     return "".join(w[0] for w in words[:2]).upper() or "VH"
 
 
 @router.get("/publish/account")
 def publish_account(user: User = Depends(get_current_user), ws: Workspace = Depends(current_workspace)):
+    """The account shown on the publish screen."""
     meta = ws.read_meta()
     handle = meta.get("handle") or ""
     if handle and not handle.startswith("@"):
@@ -196,6 +217,7 @@ def publish_account(user: User = Depends(get_current_user), ws: Workspace = Depe
 
 @router.post("/publish/schedule")
 def schedule_post(body: ScheduleRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Save the caption and the time the creator plans to post."""
     item = _own_item(db, user, body.contentId)
     when = body.scheduledAt
     if when.tzinfo is None:
@@ -211,6 +233,7 @@ def schedule_post(body: ScheduleRequest, user: User = Depends(get_current_user),
 
 @router.post("/publish/mark-posted")
 def mark_posted(body: PostedRequest, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Mark a video as published, with its link if given."""
     item = _own_item(db, user, body.contentId)
     url = body.postUrl.strip()
     if url and not re.match(r"https?://", url):
@@ -223,6 +246,7 @@ def mark_posted(body: PostedRequest, user: User = Depends(get_current_user), db:
 # ─── Captions ──────────────────────────────────────────────────────────────────
 
 def _hashtags(*texts: str) -> list[str]:
+    """Hashtags made from the main words of the topic and niche."""
     stop = {"the", "and", "for", "with", "your", "you", "this", "that", "from", "into", "how", "why",
             "what", "ki", "ka", "ke", "se", "hai", "aur", "wali", "wala", "mein", "par", "vs"}
     tags = []
@@ -243,6 +267,7 @@ def template_caption(topic: str, script: list[str], niche: str) -> str:
 
 
 def _clean_caption(text: str) -> str:
+    """Tidy the LLM's caption and keep only a few hashtags."""
     text = re.sub(r"\n{3,}", "\n\n", str(text or "").strip().strip('"'))
     tags = re.findall(r"#\w+", text)
     if len(tags) > MAX_HASHTAGS:                      # keep the first few hashtags only
@@ -284,6 +309,7 @@ def llm_caption(topic: str, script: list[str], niche: str, chat=None) -> str:
 
 @router.post("/captions/generate")
 def generate_caption(body: CaptionRequest, user: User = Depends(get_current_user)):
+    """Write an Instagram caption with the local LLM, with guard rails."""
     from pipeline.local_llm import LocalLLMError
     from pipeline.safety import blocklist_check
 
