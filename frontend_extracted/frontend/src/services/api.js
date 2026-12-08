@@ -321,7 +321,7 @@ export async function fetchTrendingTopics({ niche, onStep }) {
  * POST /script/start → poll GET /jobs/{jobId}
  * Returns: { variants } | { failed: true, variants }
  */
-export async function generateScripts({ topic, trend = null, creatorProfile, forceFail = false, onStep }) {
+export async function generateScripts({ topic, trend = null, creatorProfile, mode = 'full_pipeline', forceFail = false, onStep }) {
   const steps = [
     { id: 1, label: 'Checking if the topic needs facts' },
     { id: 2, label: 'Fact Agent: researching sources' },
@@ -332,7 +332,7 @@ export async function generateScripts({ topic, trend = null, creatorProfile, for
 
   if (USE_REAL_BACKEND && !forceFail) {
     // Real progress from the content graph; step ids match steps below
-    return runJob('/script/start', { topic, trend, niche: creatorProfile?.niche || 'Tech' }, onStep)
+    return runJob('/script/start', { topic, trend, niche: creatorProfile?.niche || 'Tech', mode }, onStep)
   }
 
   for (const step of steps) {
@@ -342,7 +342,7 @@ export async function generateScripts({ topic, trend = null, creatorProfile, for
   if (forceFail) {
     return { failed: true, variants: MOCK_FAILED_VARIANTS(topic) }
   }
-  return { failed: false, variants: MOCK_SCRIPT_VARIANTS(topic) }
+  return { failed: false, variants: MOCK_SCRIPT_VARIANTS(topic).map((v) => ({ ...v, id: `${mode}_${v.id}`, mode })) }
 }
 
 // ── Production Plan ───────────────────────────────────────────────────────────
@@ -350,9 +350,10 @@ export async function generateScripts({ topic, trend = null, creatorProfile, for
 /**
  * The selected script variant → production plan, saved as a Draft in the
  * creator's library (POST /content). plan.contentId links later steps
- * (XML export, video, publish) to that library item.
+ * (XML export, video, publish) to that library item. All `variants` are saved
+ * with it, so the draft can show its scripts, scores and sources again.
  */
-export async function buildProductionPlan(scriptVariant, { niche = '' } = {}) {
+export async function buildProductionPlan(scriptVariant, { niche = '', variants = [] } = {}) {
   const scenes = scriptVariant?.scenes || []
   const lastEnd = scenes.length > 0 ? scenes[scenes.length - 1].endTime : '00:30'
   const plan = {
@@ -360,6 +361,8 @@ export async function buildProductionPlan(scriptVariant, { niche = '' } = {}) {
     title: scriptVariant?.topic || 'ViralHook Production',
     totalDuration: lastEnd,
     scenes,
+    variants,
+    variantId: scriptVariant?.id,
   }
   if (!USE_REAL_BACKEND) {
     await delay(400)
@@ -438,7 +441,8 @@ const VIDEO_POLL_MS = 1500
  */
 export async function generateAIVideo({ plan, mode = 'personalised', assetLibraryId = null, sceneAssets = null, onStep }) {
   if (USE_REAL_BACKEND) {
-    const { jobId } = await apiFetch('/video/generate', { plan, mode, assetLibraryId, sceneAssets })
+    const { variants: _, ...planToRender } = plan || {}   // the other scripts are not needed to render
+    const { jobId } = await apiFetch('/video/generate', { plan: planToRender, mode, assetLibraryId, sceneAssets })
     return pollVideoJob(jobId, onStep)
   }
 
@@ -457,14 +461,28 @@ async function pollVideoJob(jobId, onStep) {
     if (job.step && onStep) onStep({ id: job.step, label: job.stepLabel, detail: job.detail })
     if (job.status === 'error') throw new Error(job.error || 'Video generation failed')
     if (job.status === 'done') {
-      return {
-        timeline: MOCK_VIDEO_TIMELINE(job.timeline),   // adds thumbnailBg colours
-        videoUrl: `${API_BASE}${job.videoUrl}`,
-        evaluation: job.evaluation,
-        mode: job.mode,
-        jobId,
-      }
+      return finishedVideo(job, jobId)
     }
+  }
+}
+
+/** A finished job from the server → what the video screen shows. */
+const finishedVideo = (job, jobId) => ({
+  timeline: MOCK_VIDEO_TIMELINE(job.timeline),   // adds thumbnailBg colours
+  videoUrl: `${API_BASE}${job.videoUrl}`,
+  evaluation: job.evaluation,
+  mode: job.mode,
+  jobId,
+})
+
+/** The finished video of a saved draft, or null if there is none. */
+export async function getSavedVideo(jobId) {
+  if (!USE_REAL_BACKEND || !jobId) return null
+  try {
+    const job = await request(`/video/status/${jobId}`)
+    return job.status === 'done' ? finishedVideo(job, jobId) : null
+  } catch {
+    return null      // the file is gone: the draft still opens with its script and plan
   }
 }
 

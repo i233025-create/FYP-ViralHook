@@ -1,7 +1,7 @@
 // AI video: photo step → rendering progress → preview with measured scores. One scene can
 // be edited or get a new visual without rendering the rest again.
 import { useState, useEffect, useRef } from 'react'
-import { Edit2, RefreshCw, ArrowRight, Play, Images, Clapperboard, Sparkles, Clock, AlertTriangle } from 'lucide-react'
+import { Edit2, RefreshCw, ArrowRight, Play, Images, Clapperboard, Sparkles, Clock, AlertTriangle, PenLine, ListVideo } from 'lucide-react'
 import { useApp } from '../../context/AppContext'
 import { generateAIVideo, editVideo, getVisualOptions, photoUrl, updateContent, VIDEO_STEPS } from '../../services/api'
 import CreatorPhotosStep from './CreatorPhotosStep'
@@ -33,7 +33,7 @@ const MODES = [{ value: 'personalised', label: 'Personalised' }, { value: 'gener
 
 /** The AI video screen. */
 export default function VideoGenScreen() {
-  const { productionPlan, videoTimeline, setVideoTimeline, videoResult, setVideoResult, selectedTopic, navigate } = useApp()
+  const { productionPlan, videoTimeline, setVideoTimeline, videoResult, setVideoResult, selectedTopic, selectedVariant, navigate } = useApp()
   const [phase, setPhase] = useState(videoTimeline ? 'done' : 'setup')
   const [step, setStep] = useState(0)
   const [stepDetail, setStepDetail] = useState('')
@@ -227,6 +227,8 @@ export default function VideoGenScreen() {
         lead="Play it through, click any scene to jump to it, then edit or swap its visual."
         aside={
           <div className="flex flex-wrap items-center gap-2">
+            {selectedVariant && <Btn variant="secondary" size="sm" icon={PenLine} onClick={() => navigate('script')}>Script</Btn>}
+            <Btn variant="secondary" size="sm" icon={ListVideo} onClick={() => navigate('production')}>Plan</Btn>
             <Segmented label="Edit mode" options={MODES} value={mode} onChange={switchMode} size="sm" />
             <Btn variant="secondary" size="sm" icon={Images} onClick={() => setPhase('setup')}>Your photos</Btn>
             <Btn variant="secondary" size="sm" icon={RefreshCw} onClick={() => runGeneration()}>Re-render</Btn>
