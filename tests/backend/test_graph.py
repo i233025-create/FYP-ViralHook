@@ -44,6 +44,15 @@ def test_factual_topic_goes_through_the_fact_agent(ran):
     assert steps == [(1, ""), (2, ""), (3, "1 sourced facts found")]
 
 
+def test_script_mode_reaches_the_writer(ran, monkeypatch):
+    """Script mode reaches the writer (the app's comparison switch)."""
+    modes = []
+    monkeypatch.setattr(g.scripting_agent, "generate_variants", lambda topic, mode, **k: modes.append(mode) or [])
+    g.run_content_graph({}, "liver")
+    g.run_content_graph({}, "liver", mode="no_history")
+    assert modes == ["full_pipeline", "no_history"]
+
+
 def test_skit_skips_the_fact_agent(ran):
     """Skit skips the fact agent."""
     g.run_content_graph({}, "office skit")

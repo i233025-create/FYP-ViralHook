@@ -70,7 +70,7 @@ def scripting_node(state: PipelineState) -> dict:
             "No web facts needed for this topic" if facts["status"] == "not_needed" else "")
     return {"scripts": scripting_agent.generate_variants(
         state["topic"], trend=state.get("trend"), profile=state.get("creator_profile"),
-        paths=state.get("creator_paths"), facts=facts,
+        paths=state.get("creator_paths"), facts=facts, mode=state.get("script_mode") or "full_pipeline",
         on_variant=lambda n: _progress(state, STEP_WRITE + n, note))}
 
 
@@ -103,7 +103,7 @@ def content_graph():
 
 
 def run_content_graph(profile: dict, topic: str = "", trend: dict | None = None, niche: str = "",
-                      paths=None, on_progress=None) -> PipelineState:
+                      paths=None, on_progress=None, mode: str = "full_pipeline") -> PipelineState:
     """
     Run the graph; the result's "scripts" is generate_variants()' list.
 
@@ -112,4 +112,5 @@ def run_content_graph(profile: dict, topic: str = "", trend: dict | None = None,
     """
     return content_graph().invoke({
         "creator_profile": profile, "creator_niche": niche or profile.get("creator_niche", ""),
-        "topic": topic, "trend": trend, "creator_paths": paths, "on_progress": on_progress})
+        "topic": topic, "trend": trend, "creator_paths": paths, "on_progress": on_progress,
+        "script_mode": mode})

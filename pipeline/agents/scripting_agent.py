@@ -1012,9 +1012,10 @@ def variant_hooks(profile: dict, n: int = 3) -> list[str]:
 
 def generate_variants(topic: str, trend: dict | None = None, profile: dict | None = None,
                       n: int = 3, paths: CreatorPaths | None = None, facts: dict | None = None,
-                      on_variant=None) -> list[tuple[ScriptOutput, dict]]:
+                      on_variant=None, mode: str = "full_pipeline") -> list[tuple[ScriptOutput, dict]]:
     """
-    Product path: full pipeline once per signature hook → n distinct variants.
+    Product path: one script per signature hook → n distinct variants. `mode` is one of
+    MODES; the app's "How much it knows about you" switch uses the other two to compare.
     `facts`: the Fact Agent's result for this topic. `on_variant(index)` is called
     before each variant is written (progress).
 
@@ -1028,7 +1029,7 @@ def generate_variants(topic: str, trend: dict | None = None, profile: dict | Non
         if on_variant:
             on_variant(i - 1)
         try:
-            script, meta = run_mode("full_pipeline", topic, context, examples, hook, trend, script_id=i,
+            script, meta = run_mode(mode, topic, context, examples, hook, trend, script_id=i,
                                     facts=facts)
         except LocalLLMError as e:
             print(f"[ScriptingAgent] Variant '{hook}' failed: {e}")

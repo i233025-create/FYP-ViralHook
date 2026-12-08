@@ -111,6 +111,7 @@ class PipelineState(TypedDict):
     trend: Optional[dict]            # why_trending, suggested_angle, evidence
     facts: Optional[dict]            # fact_agent.plan_facts() / research_facts()
     scripts: Optional[list]          # [(ScriptOutput, metadata)], one per variant
+    script_mode: str                 # scripting_agent.MODES; full_pipeline unless comparing
     creator_paths: Any               # the creator's workspace (CreatorPaths)
     on_progress: Any                 # callback(step, detail) for the UI
 
