@@ -26,39 +26,50 @@ RRF_K = 60
 
 
 def _device() -> str:
+    '''"cuda" if there is a GPU, else "cpu".'''
     import torch
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def _tokenize(text: str) -> list[str]:
+    """Lower-case words of a text, in any script."""
     # \w is Unicode-aware, so Urdu and Hindi words are kept as tokens.
     return re.findall(r"\w+", text.lower())
 
 
 class Retriever:
+    """What every search method must offer."""
+
     name: str = "base"
     family: str = ""
     params_m: float | None = None   # model size in millions of parameters
 
     def index(self, docs: list[str]) -> None:
+        """Store the documents to search."""
         raise NotImplementedError
 
     def score(self, queries: list[str]) -> np.ndarray:
+        """Score every document for every query."""
         raise NotImplementedError
 
 
 class BM25(Retriever):
+    """Keyword search."""
+
     family = "keyword"
 
     def __init__(self, name: str = "bm25"):
+        """Set the method's name."""
         self.name = name
 
     def index(self, docs: list[str]) -> None:
+        """Build the keyword index."""
         from rank_bm25 import BM25Okapi
         # BM25Okapi fails on an empty token list; a placeholder token keeps it valid.
         self._bm25 = BM25Okapi([_tokenize(d) or ["<empty>"] for d in docs])
 
     def score(self, queries: list[str]) -> np.ndarray:
+        """BM25 scores of every document for every query."""
         return np.array([self._bm25.get_scores(_tokenize(q)) for q in queries], dtype=np.float32)
 
 
@@ -66,12 +77,15 @@ class _EmbeddingRetriever(Retriever):
     """Shared logic: embed queries and docs, score with cosine similarity."""
 
     def _embed(self, texts: list[str], is_query: bool) -> np.ndarray:
+        """Turn texts into vectors."""
         raise NotImplementedError
 
     def index(self, docs: list[str]) -> None:
+        """Embed the documents."""
         self._doc_vecs = self._embed(docs, is_query=False)
 
     def score(self, queries: list[str]) -> np.ndarray:
+        """Similarity of every query and document."""
         return self._embed(queries, is_query=True) @ self._doc_vecs.T
 
 
@@ -81,6 +95,7 @@ class Dense(_EmbeddingRetriever):
     family = "sentence-embedding"
 
     def __init__(self, name: str, model_id: str, query_prefix: str = "", doc_prefix: str = ""):
+        """Remember the model and its prefixes; it loads on first use."""
         self.name = name
         self.model_id = model_id
         self.query_prefix = query_prefix
@@ -88,6 +103,7 @@ class Dense(_EmbeddingRetriever):
         self._model = None
 
     def _load(self):
+        """Load the model once."""
         if self._model is None:
             from sentence_transformers import SentenceTransformer
             self._model = SentenceTransformer(self.model_id, device=_device())
@@ -96,6 +112,7 @@ class Dense(_EmbeddingRetriever):
         return self._model
 
     def _embed(self, texts: list[str], is_query: bool) -> np.ndarray:
+        """Embed texts with the query or document prefix."""
         prefix = self.query_prefix if is_query else self.doc_prefix
         return np.asarray(self._load().encode([prefix + t for t in texts], batch_size=16,
                                               normalize_embeddings=True, show_progress_bar=False))
@@ -113,11 +130,13 @@ class RawBERT(_EmbeddingRetriever):
     family = "raw-bert"
 
     def __init__(self, name: str, model_id: str):
+        """Remember the model; it loads on first use."""
         self.name = name
         self.model_id = model_id
         self._model = None
 
     def _load(self):
+        """Load the model once."""
         if self._model is None:
             from transformers import AutoModel, AutoTokenizer
             self._tokenizer = AutoTokenizer.from_pretrained(self.model_id)
@@ -126,6 +145,7 @@ class RawBERT(_EmbeddingRetriever):
         return self._model
 
     def _embed(self, texts: list[str], is_query: bool) -> np.ndarray:
+        """Embed texts with the untuned BERT model."""
         import torch
         model = self._load()
         out = []
@@ -146,15 +166,18 @@ class Hybrid(Retriever):
     family = "hybrid"
 
     def __init__(self, name: str, first: Retriever, second: Retriever):
+        """Combine two methods."""
         self.name = name
         self.parts = (first, second)
 
     def index(self, docs: list[str]) -> None:
+        """Index the documents with both methods."""
         for part in self.parts:
             part.index(docs)
         self.params_m = sum(p.params_m or 0 for p in self.parts) or None
 
     def score(self, queries: list[str]) -> np.ndarray:
+        """Add the rank-based (RRF) scores of both methods."""
         return sum(rrf_scores(part.score(queries)) for part in self.parts)
 
 
@@ -211,4 +234,5 @@ def make_retriever(name: str) -> Retriever:
 
 
 def is_multilingual(name: str) -> bool:
+    """True if every part of the method handles several languages."""
     return all(METHODS[part][1] for part in name.split("+"))

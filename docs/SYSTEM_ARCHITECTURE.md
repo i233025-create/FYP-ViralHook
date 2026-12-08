@@ -33,7 +33,8 @@ flowchart TB
     subgraph AI["AI pipeline"]
         M1[Module 1<br/>Style extraction]
         M2[Module 2<br/>Multimodal RAG]
-        RA[Research Agent]
+        RA[Trend Agent]
+        FA[Fact Agent]
         SA[Scripting Agent]
         M3[Module 3<br/>Premiere XML + SRT]
         M4[Module 4<br/>Video Agent]
@@ -46,10 +47,11 @@ flowchart TB
     BILL --- DB
     CONT --- DB
     JOBS --> M1 & M2 & M4
-    BE --> RA & SA & M3
+    BE --> RA & M3
+    BE -- LangGraph --> FA --> SA
     M1 & M2 --> WS
     M4 --> WS
-    RA & SA & M1 & M4 --> LLM
+    RA & FA & SA & M1 & M4 --> LLM
     RA & SA --> EMB
 ```
 
@@ -79,11 +81,11 @@ sequenceDiagram
     FE->>BE: /onboarding/upload → poll /onboarding/status
     BE->>AI: Module 1 + Module 2 → creator profile
     C->>FE: find trending topics
-    FE->>BE: /research/trends (1 credit)
-    BE->>AI: Research Agent
+    FE->>BE: /research/start → poll /jobs (1 credit)
+    BE->>AI: Trend Agent
     C->>FE: pick topic, generate scripts
-    FE->>BE: /script/generate (1 credit)
-    BE->>AI: Scripting Agent
+    FE->>BE: /script/start → poll /jobs (1 credit)
+    BE->>AI: content graph: Fact Agent (if factual) → Scripting Agent
     C->>FE: edit scene plan (Production) → saved as Draft (/content)
     alt Export
         FE->>BE: /export/xml
@@ -105,8 +107,8 @@ sequenceDiagram
 | 2 | Onboarding — experienced | `/onboarding/upload` → `/onboarding/status` | Module 1 + Module 2 on the creator's videos (background job) |
 | 2b | Onboarding — new creator | `/onboarding/new-creator` | starter profile from chosen niche / tone / style |
 | 3 | Dashboard | `/content`, `/billing/usage` | counts, recent content, credits left |
-| 4 | Ideation → Topic select | `/research/trends` | Research Agent |
-| 5 | Script | `/script/generate` | Scripting Agent |
+| 4 | Ideation → Topic select | `/research/start` → `/jobs/{id}` | Trend Agent |
+| 5 | Script | `/script/start` → `/jobs/{id}` | Fact Agent (factual topics) → Scripting Agent |
 | 6 | Production | `/content` (Draft) | editable scene plan: voiceover, caption, visual idea |
 | 7 | Output choice | — | export to editor or AI video |
 | 7a | XML export | `/export/xml` | Module 3 |
@@ -171,7 +173,28 @@ Used later by the Scripting Agent (speech rate, style) and the Video Agent
 
 ---
 
-## 6. Research Agent (trends)
+## 6. Trend Agent and Fact Agent
+
+The Research Agent is split in two: the Trend Agent finds **what to make**, the
+Fact Agent finds **what is true** about the chosen topic. `pipeline/graph.py`
+(LangGraph) runs each only when it is needed:
+
+```mermaid
+flowchart LR
+    S((Start)) --> Q1{Topic given?}
+    Q1 -- no --> TA[Trend Agent<br/>YouTube] --> P{Factual topic?}
+    Q1 -- yes: creator picked or typed it --> P
+    P -- yes --> FA[Fact Agent<br/>PubMed, Wikipedia, Tavily]
+    P -- no: skit, vlog --> SA[Scripting Agent]
+    FA --> SA
+    SA <-- claims checked against sources --> CH[Fact check]
+    SA --> E((3 scripts))
+```
+
+In the app the creator always picks the topic, so the server starts the graph
+with one; without a topic the graph uses the Trend Agent's best result.
+
+### Trend Agent
 
 ```mermaid
 flowchart LR

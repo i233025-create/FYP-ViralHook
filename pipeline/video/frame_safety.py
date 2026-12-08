@@ -52,11 +52,14 @@ FRAME_POSITIONS = (0.2, 0.5, 0.8)       # of the shown part of a clip
 
 
 def frames_enabled() -> bool:
+    """False when the visual check is turned off."""
     return os.getenv("GUARDRAIL_FRAMES", "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 @dataclass
 class FrameVerdict:
+    """Result of checking a picture or video."""
+
     ok: bool
     nsfw: float = 0.0               # max over frames
     modesty_risk: float = 0.0       # max over frames, CLIP P(unsafe labels)
@@ -65,6 +68,7 @@ class FrameVerdict:
     reason: str = ""
 
     def as_dict(self) -> dict:
+        """The verdict as plain data, for JSON."""
         return {"ok": self.ok, "nsfw": round(self.nsfw, 4), "modesty_risk": round(self.modesty_risk, 4),
                 "label": self.label, "frames": self.frames, "reason": self.reason}
 
@@ -73,6 +77,7 @@ class FrameGuard:
     """Checks images / clips. `scorer` is the resolver's ClipScorer (shared CLIP model)."""
 
     def __init__(self, scorer=None, lvl: str | None = None):
+        """Read the level and thresholds."""
         self.scorer = scorer
         self.level = lvl or level()
         self.clip_threshold = float(os.getenv("GUARDRAIL_CLIP_THRESHOLD", "0.80"))
@@ -97,6 +102,7 @@ class FrameGuard:
             return None
 
     def _clip_risk(self, paths: list[str]) -> tuple[list[float], list[str]] | None:
+        """CLIP's unsafe probability and top label for each frame."""
         if self.scorer is None:
             return None
         try:
@@ -129,9 +135,11 @@ class FrameGuard:
         return verdict
 
     def check_video(self, path: str | Path, seconds: float = 0.0) -> FrameVerdict:
+        """Check sample frames of a video."""
         return self.check_images(video_frames(Path(path), seconds))
 
     def check_asset(self, asset) -> FrameVerdict:
+        """Check a visual; the creator's own photos and placeholders are skipped."""
         if asset is None or asset.source in ("creator", "placeholder"):
             return FrameVerdict(True, reason=f"{getattr(asset, 'source', 'none')}: not checked")
         if asset.kind == "video":

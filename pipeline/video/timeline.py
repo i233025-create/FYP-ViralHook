@@ -54,12 +54,16 @@ class StyleParams(BaseModel):
 
 
 class WordTiming(BaseModel):
+    """When one word is spoken."""
+
     word: str
     start: float
     end: float
 
 
 class VoiceClip(BaseModel):
+    """One scene's voiceover file with its word timings."""
+
     path: str
     duration: float
     words: list[WordTiming] = Field(default_factory=list)
@@ -68,6 +72,8 @@ class VoiceClip(BaseModel):
 
 
 class Asset(BaseModel):
+    """The video or image used for a shot."""
+
     path: str
     kind: Literal["video", "image"]
     source: Literal["creator", "pexels", "pixabay", "ltx", "sdxl", "placeholder"]
@@ -81,6 +87,8 @@ class Asset(BaseModel):
 
 
 class Shot(BaseModel):
+    """One shot: its time, search query, prompts and visual."""
+
     start: float
     end: float
     query: str
@@ -92,10 +100,13 @@ class Shot(BaseModel):
 
     @property
     def duration(self) -> float:
+        """Length in seconds."""
         return self.end - self.start
 
 
 class SceneTrack(BaseModel):
+    """One scene: text, voiceover and shots."""
+
     scene_id: int
     segment: str
     start: float
@@ -108,6 +119,8 @@ class SceneTrack(BaseModel):
 
 
 class Timeline(BaseModel):
+    """The whole video, ready to render."""
+
     job_id: str
     title: str = "ViralHook"
     fps: int = FPS
@@ -118,9 +131,11 @@ class Timeline(BaseModel):
 
     @property
     def duration(self) -> float:
+        """Length in seconds."""
         return self.scenes[-1].end if self.scenes else 0.0
 
     def save(self, path: str | Path) -> Path:
+        """Write timeline.json."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(self.model_dump_json(indent=2), encoding="utf-8")
@@ -128,12 +143,14 @@ class Timeline(BaseModel):
 
     @classmethod
     def load(cls, path: str | Path) -> "Timeline":
+        """Read timeline.json."""
         return cls.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
 # ─── Script normalisation ─────────────────────────────────────────────────────
 
 def _segment_for(index: int, total: int) -> str:
+    """HOOK, BODY or CONCLUSION, from the scene's position."""
     if index == 0:
         return "HOOK"
     if index == total - 1 and total > 2:
@@ -205,10 +222,12 @@ def split_shots(start: float, end: float, shot_duration: float,
 
 
 def motion_for(shot_index: int) -> str:
+    """Camera motion of a shot, taken in turn."""
     return MOTION_CYCLE[shot_index % len(MOTION_CYCLE)]
 
 
 def format_mmss(seconds: float) -> str:
+    """65 → "01:05"."""
     seconds = max(0, int(round(seconds)))
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
@@ -241,6 +260,7 @@ def to_frontend(timeline: Timeline) -> list[dict]:
 
 
 def dump_json(data, path: str | Path) -> Path:
+    """Write data to a JSON file."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")

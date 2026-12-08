@@ -14,12 +14,14 @@ REELS = [{"asr": "hum daray kar rahay hain farsh bait", "clean": "hum try kar ra
 
 
 def test_topic_of_strips_episode_and_team_credits():
+    """Topic of strips episode and team credits."""
     assert ablation.topic_of("(Ep 10-30). Haji Fazal Tikka shop, Ashraf Road, Peshawar Kushbu laga kai Team- @x.mp4") \
         == "Haji Fazal Tikka shop, Ashraf Road, Peshawar"
     assert ablation.topic_of("Mutton pulao supremacy 🤌🏻Location- @hnfoodspk.mp4").startswith("Mutton pulao supremacy")
 
 
 def test_asr_only_vocab_keeps_asr_errors_drops_shared_and_topic_words():
+    """Asr only vocab keeps asr errors drops shared and topic words."""
     vocab = ablation.asr_only_vocab(REELS, ["Lahore ki nihari"])
     assert {"daray", "farsh", "bait", "bhati", "armi"} <= vocab
     assert "hum" not in vocab and "kar" not in vocab     # in the clean text too
@@ -27,6 +29,7 @@ def test_asr_only_vocab_keeps_asr_errors_drops_shared_and_topic_words():
 
 
 def test_leak_counts_per_100_words():
+    """Leak counts per 100 words."""
     vocab = frozenset({"farsh", "bait"})
     pct, hits = ablation.leak("aaj farsh bait karo bhai", vocab)
     assert pct == 40.0 and hits == ["farsh", "bait"]
@@ -34,6 +37,7 @@ def test_leak_counts_per_100_words():
 
 
 def test_paired_deltas_only_complete_pairs():
+    """Paired deltas only complete pairs."""
     recs = [{"model": "m", "topic": "t", "hook": "h", "run": 1, "arm": "asr", "overall": 70},
             {"model": "m", "topic": "t", "hook": "h", "run": 1, "arm": "clean", "overall": 80},
             {"model": "m", "topic": "t", "hook": "h", "run": 2, "arm": "asr", "overall": 75}]
@@ -42,6 +46,7 @@ def test_paired_deltas_only_complete_pairs():
 
 
 def test_load_reels_and_examples(tmp_path):
+    """Load reels and examples."""
     creator = tmp_path / "Hamza"
     creator.mkdir()
     (creator / "transcripts_small_en.json").write_text(

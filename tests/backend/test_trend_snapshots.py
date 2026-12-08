@@ -15,21 +15,25 @@ DAY2 = DAY1 + timedelta(days=1)
 
 
 def _iso(t: datetime) -> str:
+    """A time in YouTube's format."""
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _v(vid, views, published, channel="c1"):
+    """One fake video with views."""
     return {"video_id": vid, "views": views, "published_at": _iso(published), "channel_id": channel}
 
 
 # ── trend_snapshots ────────────────────────────────────────────────────────────
 
 def test_niche_key_is_a_safe_folder_name():
+    """Niche key is a safe folder name."""
     assert snap.niche_key("Beginner fitness & home workouts") == "beginner-fitness-home-workouts"
     assert snap.niche_key("!!!") == "default"
 
 
 def test_save_and_load_roundtrip_merges_same_day(tmp_path):
+    """Save and load roundtrip merges same day."""
     snap.save_snapshot(tmp_path, "n", DAY1, [_v("a", 100, DAY1 - timedelta(days=2))])
     snap.save_snapshot(tmp_path, "n", DAY1, [_v("b", 50, DAY1 - timedelta(days=1))])
     [today] = snap.load_history(tmp_path, "n", DAY1)
@@ -38,6 +42,7 @@ def test_save_and_load_roundtrip_merges_same_day(tmp_path):
 
 
 def test_history_skips_files_older_than_window(tmp_path):
+    """History skips files older than window."""
     old = DAY1 - timedelta(days=snap.HISTORY_DAYS + 2)
     snap.save_snapshot(tmp_path, "n", old, [_v("a", 1, old)])
     snap.save_snapshot(tmp_path, "n", DAY1, [_v("b", 1, DAY1)])
@@ -45,6 +50,7 @@ def test_history_skips_files_older_than_window(tmp_path):
 
 
 def test_acceleration_needs_a_snapshot_at_least_min_gap_old(tmp_path):
+    """Acceleration needs a snapshot at least min gap old."""
     pub = DAY1 - timedelta(days=4)
     snap.save_snapshot(tmp_path, "n", DAY1, [_v("a", 4000, pub)])
     history = snap.load_history(tmp_path, "n", DAY2)
@@ -54,6 +60,7 @@ def test_acceleration_needs_a_snapshot_at_least_min_gap_old(tmp_path):
 
 
 def test_acceleration_separates_decaying_from_speeding_up(tmp_path):
+    """Acceleration separates decaying from speeding up."""
     pub = DAY1 - timedelta(days=4)                 # 4 days old at DAY1: 1000 views/day so far
     snap.save_snapshot(tmp_path, "n", DAY1, [_v("decay", 4000, pub), _v("hot", 4000, pub)])
     history = snap.load_history(tmp_path, "n", DAY2)
@@ -65,6 +72,7 @@ def test_acceleration_separates_decaying_from_speeding_up(tmp_path):
 
 
 def test_acceleration_never_negative_when_views_drop(tmp_path):
+    """Acceleration never negative when views drop."""
     pub = DAY1 - timedelta(days=2)
     snap.save_snapshot(tmp_path, "n", DAY1, [_v("a", 5000, pub)])
     history = snap.load_history(tmp_path, "n", DAY2)
@@ -74,6 +82,7 @@ def test_acceleration_never_negative_when_views_drop(tmp_path):
 # ── measured growth inside build_trends ────────────────────────────────────────
 
 def _cluster(accels, hours=(10, 20, 40, 200)):
+    """A group of videos with known growth."""
     videos = []
     for i, (a, h) in enumerate(zip(accels, hours)):
         videos.append({
@@ -90,6 +99,7 @@ def _cluster(accels, hours=(10, 20, 40, 200)):
 
 
 def test_measured_growth_replaces_the_estimate(monkeypatch):
+    """Measured growth replaces the estimate."""
     monkeypatch.setattr(ra, "REQUIRE_MEASURED_GROWTH", True)
     videos, emb = _cluster([2.0, 1.8, 1.6, 2.2])
     [t] = ra.build_trends(videos, emb, [[0, 1, 2, 3]], None, niche_acceleration=1.0)
@@ -100,6 +110,7 @@ def test_measured_growth_replaces_the_estimate(monkeypatch):
 
 
 def test_measured_slow_cluster_is_not_growing_even_if_estimate_says_so(monkeypatch):
+    """Measured slow cluster is not growing even if estimate says so."""
     monkeypatch.setattr(ra, "REQUIRE_MEASURED_GROWTH", True)
     videos, emb = _cluster([0.5, 0.6, 0.4, 0.5])          # decaying like a normal Short
     [t] = ra.build_trends(videos, emb, [[0, 1, 2, 3]], None,
@@ -110,6 +121,7 @@ def test_measured_slow_cluster_is_not_growing_even_if_estimate_says_so(monkeypat
 
 
 def test_estimate_only_cluster_is_at_most_emerging(monkeypatch):
+    """Estimate only cluster is at most emerging."""
     monkeypatch.setattr(ra, "REQUIRE_MEASURED_GROWTH", True)
     videos, emb = _cluster([None, None, None, None])
     [t] = ra.build_trends(videos, emb, [[0, 1, 2, 3]], None, niche_share=3 / 14)
@@ -121,6 +133,7 @@ def test_estimate_only_cluster_is_at_most_emerging(monkeypatch):
 
 
 def test_one_measured_post_is_not_enough(monkeypatch):
+    """One measured post is not enough."""
     monkeypatch.setattr(ra, "REQUIRE_MEASURED_GROWTH", True)
     videos, emb = _cluster([5.0, None, None, None])
     [t] = ra.build_trends(videos, emb, [[0, 1, 2, 3]], None, niche_acceleration=1.0)
@@ -130,18 +143,21 @@ def test_one_measured_post_is_not_enough(monkeypatch):
 # ── channel-baseline outlier ───────────────────────────────────────────────────
 
 def _yt(views, subs, median):
+    """A fake YouTube video with a channel median."""
     return {"video_id": "x", "title": "t", "views": views, "likes": 0, "comments": 0,
             "subscribers": subs, "channel_median_views": median,
             "published_at": _iso(DAY2 - timedelta(hours=24)), "platform": "youtube"}
 
 
 def test_outlier_uses_channel_median_views():
+    """Outlier uses channel median views."""
     v = _yt(60_000, 1_000_000, 20_000)
     ra.score_videos([v], DAY2)
     assert v["outlier"] == pytest.approx(3.0) and v["baseline_source"] == "channel_median"
 
 
 def test_tiny_channel_cannot_fake_overperformance():
+    """Tiny channel cannot fake overperformance."""
     # 0-sub channel whose Shorts usually get 300 views; this one got 3,000
     v = _yt(3_000, 0, 300)
     ra.score_videos([v], DAY2)
@@ -150,12 +166,15 @@ def test_tiny_channel_cannot_fake_overperformance():
 
 
 def test_outlier_falls_back_to_subscribers_without_baseline():
+    """Outlier falls back to subscribers without baseline."""
     v = _yt(50_000, 10_000, None)
     ra.score_videos([v], DAY2)
     assert v["outlier"] == pytest.approx(5.0) and v["baseline_source"] == "subscribers"
 
 
 class _Resp:
+    """Stands in for an HTTP response."""
+
     def __init__(self, payload):
         self._p = payload
 
@@ -167,6 +186,7 @@ class _Resp:
 
 
 def test_channel_baseline_uses_older_shorts_only(monkeypatch, tmp_path):
+    """Channel baseline uses older shorts only."""
     monkeypatch.setattr(ra, "CACHE_DIR", tmp_path)
     old = _iso(DAY2 - timedelta(days=10))
     new = _iso(DAY2 - timedelta(hours=5))
@@ -183,15 +203,16 @@ def test_channel_baseline_uses_older_shorts_only(monkeypatch, tmp_path):
                                  "contentDetails": {"duration": "PT10M" if v == "long" else "PT40S"}}
                                 for v in ids]})
 
-    monkeypatch.setattr(ra.requests, "get", fake_get)
+    monkeypatch.setattr(ra._youtube, "get", fake_get)
     out = ra._fetch_channel_baselines({"c1": "UUc1"}, "key", DAY2, exclude_ids={"self"})
     assert out["c1"] == pytest.approx(3500)                   # median of 1000..6000, long video ignored
     # second call comes from the week-long cache: no network
-    monkeypatch.setattr(ra.requests, "get", lambda *a, **k: pytest.fail("should be cached"))
+    monkeypatch.setattr(ra._youtube, "get", lambda *a, **k: pytest.fail("should be cached"))
     assert ra._fetch_channel_baselines({"c1": "UUc1"}, "key", DAY2, set())["c1"] == pytest.approx(3500)
 
 
 def test_channel_with_few_shorts_gets_no_baseline(monkeypatch, tmp_path):
+    """Channel with few shorts gets no baseline."""
     monkeypatch.setattr(ra, "CACHE_DIR", tmp_path)
     old = _iso(DAY2 - timedelta(days=10))
 
@@ -202,13 +223,32 @@ def test_channel_with_few_shorts_gets_no_baseline(monkeypatch, tmp_path):
         return _Resp({"items": [{"id": v, "statistics": {"viewCount": "100"},
                                  "contentDetails": {"duration": "PT30S"}} for v in params["id"].split(",")]})
 
-    monkeypatch.setattr(ra.requests, "get", fake_get)
+    monkeypatch.setattr(ra._youtube, "get", fake_get)
     assert ra._fetch_channel_baselines({"c1": "UUc1"}, "key", DAY2, set())["c1"] is None
+
+
+def test_network_failure_is_readable_and_hides_the_key(monkeypatch, tmp_path):
+    """Network failure is readable and hides the key."""
+    monkeypatch.setattr(ra, "CACHE_DIR", tmp_path)
+
+    def offline(*a, **k):
+        raise ra.requests.ConnectionError("failed: /search?key=SECRET")
+
+    def refused(*a, **k):
+        response = ra.requests.Response()
+        response.status_code, response.url = 403, "https://x/search?key=SECRET"
+        return response
+
+    for fake, expected in ((offline, "Can't reach YouTube"), (refused, "HTTP 403")):
+        monkeypatch.setattr(ra._youtube, "get", fake)
+        videos, error = ra._collect_youtube(["q"], DAY2, "SECRET", {})
+        assert videos is None and expected in error and "SECRET" not in error
 
 
 # ── _apply_snapshots: two days in a row ────────────────────────────────────────
 
 def test_apply_snapshots_measures_on_day_two_and_refreshes_tracked(monkeypatch, tmp_path):
+    """Apply snapshots measures on day two and refreshes tracked."""
     monkeypatch.setattr(ra, "SNAPSHOT_DIR", tmp_path)
     pub = DAY1 - timedelta(days=2)
     day1 = [dict(_v("a", 2000, pub)), dict(_v("gone", 2000, pub))]

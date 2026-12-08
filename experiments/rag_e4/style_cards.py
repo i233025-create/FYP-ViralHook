@@ -33,10 +33,12 @@ MIN_WORDS = 10      # same floor as E1 / the Scripting Agent for a usable transc
 
 
 def _load(path: Path) -> dict:
+    """Read a JSON file ({} if missing)."""
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def load_creator(creator_dir: Path, roman_name: str, english_name: str) -> dict:
+    """One creator's transcripts and captions."""
     roman = _load(creator_dir / roman_name)
     english = _load(creator_dir / english_name)
     captions = {}
@@ -54,6 +56,7 @@ def load_creator(creator_dir: Path, roman_name: str, english_name: str) -> dict:
 
 
 def build_cards(creators: dict[str, dict]) -> dict[str, dict]:
+    """Measure a style card for every creator, compared with the others."""
     cards = {}
     for name, data in creators.items():
         background = [t for other, d in creators.items() if other != name for t in d["roman"]]
@@ -62,6 +65,7 @@ def build_cards(creators: dict[str, dict]) -> dict[str, dict]:
 
 
 def to_markdown(cards: dict[str, dict], roman_name: str) -> str:
+    """The cards as a Markdown report."""
     lines = [f"# E4 — Creator style cards ({roman_name})", "",
              f"Run: {time.strftime('%Y-%m-%dT%H:%M:%S')} · background for catchphrases: the other creators", "",
              "| Creator | Reels | Words | English % | Hook / body / end English % | Avg sentence words "
@@ -96,6 +100,7 @@ def to_markdown(cards: dict[str, dict], roman_name: str) -> str:
 
 
 def main():
+    """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--roman", default="transcripts_turbo_roman.json")
     parser.add_argument("--english", default="transcripts_small_en.json")

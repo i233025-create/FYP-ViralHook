@@ -125,6 +125,7 @@ MODESTY_STANDARD = "everyone wearing clothes"
 
 
 def level() -> str:
+    """The guard rail level (strict unless set otherwise)."""
     value = os.getenv("GUARDRAIL_LEVEL", "strict").strip().lower()
     return value if value in LEVELS else "strict"
 
@@ -136,11 +137,14 @@ def guard_model() -> str | None:
 
 
 def llm_check_enabled() -> bool:
+    """False when the LLM safety check is turned off."""
     return os.getenv("GUARDRAIL_LLM", "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 @dataclass
 class Verdict:
+    """Result of a safety check."""
+
     ok: bool
     category: str | None = None
     reason: str = ""
@@ -149,6 +153,7 @@ class Verdict:
 
     @property
     def message(self) -> str:
+        """The explanation shown to the user ("" if allowed)."""
         if self.ok:
             return ""
         what = CATEGORIES.get(self.category or "", "content that isn't allowed")
@@ -157,6 +162,7 @@ class Verdict:
                 "family-friendly — please change the topic or text and try again.")
 
     def as_dict(self) -> dict:
+        """The verdict as plain data, for JSON."""
         return {"ok": self.ok, "category": self.category, "reason": self.reason,
                 "source": self.source, "matched": self.matched}
 
@@ -165,11 +171,13 @@ class SafetyBlocked(ValueError):
     """Raised when generation is refused; str(e) is the creator-facing message."""
 
     def __init__(self, verdict: Verdict):
+        """Keep the verdict and use its message as the error text."""
         super().__init__(verdict.message)
         self.verdict = verdict
 
 
 def _pattern(term: str) -> str:
+    """Turn a blocklist term into a regex ("term*" also matches longer words)."""
     prefix = term.endswith("*")
     word = re.escape(term.rstrip("*")).replace(r"\ ", r"\s+")
     if re.match(r"[؀-ۿ]", term):          # Urdu script: no \b word boundaries
@@ -288,6 +296,7 @@ def check_script(script, use_llm: bool = True) -> Verdict:
 # ── Layer 3: visual prompts ───────────────────────────────────────────────────
 
 def has_person(text: str) -> bool:
+    """True if the text mentions a person."""
     return bool(_PERSON.search(text or ""))
 
 

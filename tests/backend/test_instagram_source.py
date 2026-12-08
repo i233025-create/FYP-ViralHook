@@ -21,10 +21,12 @@ CONFIG = {"access_token": "tok", "user_id": "1784", "creators": ["alice", "bob",
 
 
 def _ts(hours_ago: float) -> str:
+    """A time some hours ago, in Instagram's format."""
     return (NOW - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%S+0000")
 
 
 def _media(mid, caption, likes, hours_ago, comments=10, product="REELS", hide_likes=False):
+    """One fake Instagram post."""
     item = {"id": mid, "caption": caption, "comments_count": comments,
             "timestamp": _ts(hours_ago), "media_type": "VIDEO",
             "media_product_type": product, "permalink": f"https://www.instagram.com/reel/{mid}/"}
@@ -40,6 +42,8 @@ def _history(prefix, n=8, likes=1_000):
 
 
 class FakeResponse:
+    """Stands in for an HTTP response."""
+
     def __init__(self, body, status=200):
         self._body, self.status_code, self.text = body, status, str(body)
         self.ok = status < 400
@@ -86,6 +90,7 @@ def isolated(monkeypatch, tmp_path):
 # ── Config ─────────────────────────────────────────────────────────────────────
 
 def test_config_from_env(monkeypatch):
+    """Config from env."""
     monkeypatch.setenv("IG_ACCESS_TOKEN", "t")
     monkeypatch.setenv("IG_USER_ID", "1")
     monkeypatch.setenv("IG_CREATORS", " @Alice, bob ,,")
@@ -100,6 +105,7 @@ def test_config_from_env(monkeypatch):
 # ── Post shaping ───────────────────────────────────────────────────────────────
 
 def test_caption_title_takes_first_real_line():
+    """Caption title takes first real line."""
     assert ig.caption_title("🔥🔥\n\nStop scrolling and start building today\n#motivation") == \
         "Stop scrolling and start building today"
     long = "word " * 60
@@ -107,11 +113,13 @@ def test_caption_title_takes_first_real_line():
 
 
 def test_timestamp_converted_to_utc_z():
+    """Timestamp converted to utc z."""
     assert ig._to_utc_z("2026-11-10T17:00:00+0500") == "2026-11-10T12:00:00Z"
     assert ig._to_utc_z("garbage") == ""
 
 
 def test_usable_filters():
+    """Usable filters."""
     cutoff = NOW - timedelta(days=14)
     good = _media("m", "Morning routine that changed my life", 500, 10)
     assert ig._usable(good, cutoff)
@@ -123,6 +131,7 @@ def test_usable_filters():
 
 
 def test_creator_baseline_is_median_and_needs_enough_posts():
+    """Creator baseline is median and needs enough posts."""
     media = [_media(str(i), "x y z", likes, 1, comments=0) for i, likes in
              enumerate([100, 200, 300, 400, 10_000])]
     assert ig.creator_baseline(media) == 300
@@ -130,11 +139,13 @@ def test_creator_baseline_is_median_and_needs_enough_posts():
 
 
 def test_hashtags_from_queries():
+    """Hashtags from queries."""
     assert ig.hashtags_from_queries(["morning routine", "5am club!", "ok", "morning routine"]) == \
         ["morningroutine", "5amclub"]
 
 
 def test_weekly_hashtag_limit(monkeypatch):
+    """Weekly hashtag limit."""
     monkeypatch.setattr(ig, "HASHTAG_WEEKLY_LIMIT", 2)
     assert ig.reserve_hashtags(["a1", "b1"], NOW) == (["a1", "b1"], [])
     # re-using a tag is free, a new one is over the limit
@@ -146,6 +157,7 @@ def test_weekly_hashtag_limit(monkeypatch):
 # ── collect_posts with a fake Graph API ────────────────────────────────────────
 
 def _world():
+    """Fake Instagram accounts and their posts."""
     topic = "The 5AM morning routine that changed my life"
     return {
         "alice": (20_000, _history("a") + [_media("a1", topic, 4_000, 10),
@@ -158,6 +170,7 @@ def _world():
 
 
 def test_collect_posts_attributes_creators_and_baselines(monkeypatch):
+    """Collect posts attributes creators and baselines."""
     fake = FakeGraph(_world(), hashtags={"morningroutine": {
         "top_media": [_media("h1", "Morning routine ideas for busy people", 800, 15),
                       _media("a1", "dup of alice", 4_000, 10)],
@@ -177,6 +190,7 @@ def test_collect_posts_attributes_creators_and_baselines(monkeypatch):
 
 
 def test_personal_accounts_are_skipped_not_fatal(monkeypatch):
+    """Personal accounts are skipped not fatal."""
     monkeypatch.setattr(ig.requests, "get", FakeGraph(_world(), bad={"bob"}))
     posts, stats = ig.collect_posts(["x y"], CONFIG, NOW)
     assert "bob" in stats["failed_creators"]
@@ -185,12 +199,14 @@ def test_personal_accounts_are_skipped_not_fatal(monkeypatch):
 
 
 def test_all_creators_failing_is_fatal(monkeypatch):
+    """All creators failing is fatal."""
     monkeypatch.setattr(ig.requests, "get", FakeGraph({}, bad={"alice", "bob", "carol"}))
     with pytest.raises(ig.InstagramAPIError):
         ig.collect_posts(["x y"], CONFIG, NOW)
 
 
 def test_expired_token_is_fatal(monkeypatch):
+    """Expired token is fatal."""
     monkeypatch.setattr(ig.requests, "get", lambda *a, **k: FakeResponse(
         {"error": {"code": 190, "message": "Error validating access token"}}, 400))
     with pytest.raises(ig.InstagramAPIError, match="190"):
@@ -198,6 +214,7 @@ def test_expired_token_is_fatal(monkeypatch):
 
 
 def test_results_are_cached(monkeypatch):
+    """Results are cached."""
     fake = FakeGraph(_world())
     monkeypatch.setattr(ig.requests, "get", fake)
     ig.collect_posts(["x y"], CONFIG, NOW)
@@ -209,6 +226,7 @@ def test_results_are_cached(monkeypatch):
 # ── Scoring + full run (shared core) ───────────────────────────────────────────
 
 def test_instagram_outlier_uses_creator_baseline_and_hashtag_has_none(monkeypatch):
+    """Instagram outlier uses creator baseline and hashtag has none."""
     monkeypatch.setattr(ig.requests, "get", FakeGraph(_world(), hashtags={"tag": {
         "top_media": [_media("h1", "Morning routine ideas for busy people", 800, 15)]}}))
     posts, _ = ig.collect_posts(["tag"], CONFIG, NOW)
@@ -221,6 +239,7 @@ def test_instagram_outlier_uses_creator_baseline_and_hashtag_has_none(monkeypatc
 
 
 def test_run_research_instagram_end_to_end(monkeypatch, sample_creator_profile):
+    """Run research Instagram end to end."""
     monkeypatch.setattr(ig.requests, "get", FakeGraph(_world(), hashtags={"tag": {
         "top_media": [_media("h1", "Morning routine ideas for busy people", 800, 15)]}}))
 
@@ -250,6 +269,7 @@ def test_run_research_instagram_end_to_end(monkeypatch, sample_creator_profile):
 
 
 def test_hashtag_access_error_stops_hashtags_and_frees_slots(monkeypatch):
+    """Hashtag access error stops hashtags and frees slots."""
     graph = FakeGraph(_world())
 
     def get(url, params=None, timeout=None):

@@ -70,6 +70,7 @@ def tokens(text: str) -> list[str]:
 
 
 def sentences(text: str) -> list[str]:
+    """Split a text into sentences that contain words."""
     return [s for s in _SENTENCE_RE.split((text or "").strip()) if tokens(s)]
 
 
@@ -131,6 +132,7 @@ def english_words() -> frozenset:
 
 
 def is_english(word: str, lexicon: frozenset = ROMAN_URDU_COMMON) -> bool:
+    """True for an English word that is not also a common Roman Urdu word."""
     return word not in lexicon and word in english_words()
 
 
@@ -174,6 +176,7 @@ def segment_english_ratios(text: str, lexicon: frozenset = ROMAN_URDU_COMMON) ->
         return {"hook": 0.0, "body": 0.0, "end": 0.0}
 
     def share(ws: list[str]) -> float:
+        """Share of English words in a list."""
         return sum(is_english(w, lexicon) for w in ws) / len(ws) if ws else 0.0
 
     body = words[HOOK_WORDS:-HOOK_WORDS] if len(words) > 2 * HOOK_WORDS else words
@@ -205,6 +208,7 @@ def _is_fragment(words: tuple[str, ...]) -> bool:
 
 
 def _ngrams(words: list[str], n: int) -> set[tuple[str, ...]]:
+    """All runs of n words."""
     return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
 
 
@@ -370,6 +374,7 @@ def address_rates(text: str) -> dict:
 
 
 def _written_stats(captions: list[str], lexicon: frozenset) -> dict:
+    """How the creator writes captions (emoji, length, language)."""
     texts = [re.sub(r"https?://\S+|[@#]\w+", " ", c or "") for c in captions]
     texts = [t for t in texts if tokens(t)]
     if not texts:
@@ -454,6 +459,7 @@ def opener_phrase(card: dict | None) -> str:
 
 
 def mix_label(ratio: float) -> str:
+    """Describe an English share in words."""
     return ("mostly English with some Urdu" if ratio >= 0.65 else
             "an even Urdu–English mix" if ratio >= 0.35 else
             "mostly Urdu with English words mixed in")

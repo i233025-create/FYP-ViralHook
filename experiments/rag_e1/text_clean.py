@@ -77,6 +77,7 @@ def clean_caption(caption: str) -> str:
 
 
 def word_count(text: str) -> int:
+    """Number of words in a text."""
     return len(re.findall(r"\w+", text or ""))
 
 
@@ -100,6 +101,7 @@ def detect_script(text: str) -> dict[str, float]:
 
 
 def dominant_script(text: str) -> str:
+    """The script most of the text is written in."""
     shares = detect_script(text)
     if not any(shares.values()):
         return "none"

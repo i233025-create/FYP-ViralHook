@@ -54,10 +54,12 @@ CREATOR_WEIGHT = 0.5
 
 
 def _clamp(value: float, lo: float, hi: float) -> float:
+    """Keep a value between two limits."""
     return max(lo, min(hi, value))
 
 
 def _shot_duration(profile: dict, sources: dict) -> float:
+    """Shot length from the creator's measured shots."""
     measured = (profile.get("visual_analysis") or {}).get("mean_avg_shot_duration")
     if measured:
         sources["shot_duration"] = f"visual_analysis.mean_avg_shot_duration={measured}"
@@ -72,6 +74,7 @@ def _shot_duration(profile: dict, sources: dict) -> float:
 
 
 def _target_wpm(profile: dict, sources: dict):
+    """Speaking speed from the creator's measured speech."""
     measured = (profile.get("audio_analysis") or {}).get("mean_speech_rate_wpm")
     if measured:
         sources["target_wpm"] = f"audio_analysis.mean_speech_rate_wpm={measured}"
@@ -81,6 +84,7 @@ def _target_wpm(profile: dict, sources: dict):
 
 
 def _zoom_strength(profile: dict, sources: dict) -> float:
+    """Zoom strength from the creator's vocal energy."""
     label = ((profile.get("audio_analysis") or {}).get("energy_label") or "").lower()
     for key, zoom in ENERGY_ZOOM.items():
         if key in label:
@@ -91,6 +95,7 @@ def _zoom_strength(profile: dict, sources: dict) -> float:
 
 
 def _scene_gap(profile: dict, sources: dict) -> float:
+    """Pause between scenes from the creator's pauses."""
     density = (profile.get("audio_analysis") or {}).get("mean_pause_density")
     if density is not None:
         sources["scene_gap"] = f"audio_analysis.mean_pause_density={density}"
@@ -141,6 +146,7 @@ def caption_look(analysis: dict | None) -> dict | None:
 
 
 def _caption_style(profile: dict, sources: dict) -> str:
+    """Caption style from how often the creator's videos show captions."""
     analysis = profile.get("caption_analysis") or {}
     if analysis.get("videos_checked"):
         ratio = analysis.get("mean_caption_frame_ratio", 0.0)
@@ -155,6 +161,7 @@ def _caption_style(profile: dict, sources: dict) -> str:
 
 
 def _caption_look(profile: dict, sources: dict) -> dict | None:
+    """Caption font, colour and position measured from the creator's videos."""
     look = caption_look(profile.get("caption_analysis"))
     sources["caption_look"] = ("caption_analysis (OCR of creator captions)" if look
                                else "no measured captions → template look")

@@ -44,6 +44,7 @@ BATCH = 8
 
 
 def _normalize(x: np.ndarray) -> np.ndarray:
+    """Scale vectors to length 1."""
     return x / np.clip(np.linalg.norm(x, axis=-1, keepdims=True), 1e-9, None)
 
 
@@ -54,6 +55,7 @@ def _features(output) -> np.ndarray:
 
 
 def _file_key(path: Path) -> str:
+    """Cache key of a photo; changes when the file changes."""
     stat = path.stat()
     return hashlib.sha1(f"{SIGLIP_MODEL}|{path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}"
                         .encode()).hexdigest()[:16]
@@ -63,10 +65,12 @@ class SiglipEncoder:
     """SigLIP base on CPU (shares nothing with the GPU models), loaded on first use."""
 
     def __init__(self, model_id: str = SIGLIP_MODEL):
+        """The model loads on first use."""
         self.model_id = model_id
         self._model = None
 
     def _load(self):
+        """Load SigLIP once."""
         if self._model is None:
             os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
             from transformers import AutoModel, AutoProcessor
@@ -80,6 +84,7 @@ class SiglipEncoder:
         return self._model
 
     def image_embeddings(self, paths: list[Path]) -> np.ndarray:
+        """SigLIP vectors of photos."""
         import torch
         from PIL import Image
 
@@ -93,6 +98,7 @@ class SiglipEncoder:
         return _normalize(np.concatenate(vecs))
 
     def text_embeddings(self, texts: list[str]) -> np.ndarray:
+        """SigLIP vectors of texts."""
         import torch
 
         model = self._load()
@@ -110,6 +116,7 @@ class CreatorAssetLibrary:
 
     def __init__(self, folder: str | Path, cache_dir: str | Path | None = None,
                  threshold: float | None = None, encoder: SiglipEncoder | None = None):
+        """List the photos in the folder."""
         self.folder = Path(folder)
         self.paths = sorted(p for p in self.folder.iterdir()
                             if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS) \
@@ -121,6 +128,7 @@ class CreatorAssetLibrary:
         self._vectors: np.ndarray | None = None
 
     def __len__(self) -> int:
+        """Number of photos."""
         return len(self.paths)
 
     def _index(self) -> np.ndarray:
@@ -154,9 +162,11 @@ class CreatorAssetLibrary:
                       key=lambda r: -r[0])
 
     def path_of(self, name: str) -> Path | None:
+        """Path of a photo by file name."""
         return next((p for p in self.paths if p.name == name), None)
 
     def score_of(self, scene: str, name: str) -> float | None:
+        """How well a named photo fits a scene."""
         return next((s for s, p in self.rank(scene) if p.name == name), None)
 
     def suggest(self, scenes: list[str]) -> list[dict]:
@@ -180,6 +190,7 @@ class CreatorAssetLibrary:
         return out
 
     def match(self, scene: str, used_ids: set | None = None) -> tuple[Path, float] | None:
+        """The best unused photo above the threshold, or None."""
         used_ids = used_ids if used_ids is not None else set()
         for score, path in self.rank(scene):
             if score < self.threshold:
@@ -208,6 +219,7 @@ def load_creator_assets(folder: str | Path | None, cache_dir: str | Path | None 
 
 
 def main(argv: list[str] | None = None):
+    """Command line: rank a folder of photos for some scenes."""
     argv = argv if argv is not None else sys.argv[1:]
     if len(argv) < 2:
         print(__doc__)

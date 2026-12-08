@@ -57,11 +57,13 @@ SYSTEM = ("You are a film director planning B-roll for a short vertical video. "
 
 
 def prompt_writer_enabled() -> bool:
+    """False when the LLM prompt writer is turned off."""
     return os.getenv("VIDEO_PROMPT_WRITER", "llm").strip().lower() not in ("off", "none", "0", "false")
 
 
 def _instructions(topic: str, niche: str, look: list[str], stylised: str | None, people: bool,
                   scenes: list[dict], counts: list[int], setting: str | None = None) -> str:
+    """The prompt that asks the LLM for every shot's query and video prompt."""
     look_txt = ", ".join(look) or "none measured"
     if stylised:
         # CLIP's setting pick is a guess from 5 options (it called an animated
@@ -113,10 +115,12 @@ def _instructions(topic: str, niche: str, look: list[str], stylised: str | None,
 
 
 def _clean(text) -> str:
+    """Tidy spaces and quotes."""
     return re.sub(r"\s+", " ", str(text or "")).strip().strip('"')
 
 
 def _banned_in(text: str, allowed: str) -> list[str]:
+    """Banned words in a text that the allowed text does not contain."""
     words = set(re.findall(r"[a-z]+", text.lower()))
     ok = set(re.findall(r"[a-z]+", allowed.lower()))
     return [b for b in BANNED if b in words and b not in ok]

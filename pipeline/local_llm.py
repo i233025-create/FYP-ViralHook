@@ -49,6 +49,7 @@ class LocalLLMError(RuntimeError):
 
 
 def _messages(prompt: str, system: str) -> list[dict]:
+    """The chat messages for a prompt and optional system text."""
     messages = [{"role": "system", "content": system}] if system else []
     messages.append({"role": "user", "content": prompt})
     return messages
@@ -61,6 +62,7 @@ def _thinks(model: str) -> bool:
 
 def _ollama(prompt: str, system: str, temperature: float, max_tokens: int, model: str | None,
             num_ctx: int | None = None) -> str:
+    """Ask the local Ollama server."""
     host = os.getenv("OLLAMA_HOST", DEFAULT_HOST).rstrip("/")
     model = model or os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL)
     response = requests.post(
@@ -93,6 +95,7 @@ def _seconds_in(text: str) -> float | None:
 
 def _groq(prompt: str, system: str, temperature: float, max_tokens: int, model: str | None,
           num_ctx: int | None = None) -> str:   # num_ctx: Ollama only
+    """Ask the Groq cloud API (only with LLM_PROVIDER=groq)."""
     api_key = os.getenv("GROQ_API_KEY", "")
     if not api_key:
         raise LocalLLMError("LLM_PROVIDER=groq but GROQ_API_KEY is not set")

@@ -83,6 +83,7 @@ def load_creator(creator_dir: Path, transcripts_name: str = TRANSCRIPTS_FILE,
     not_in_library, not_query, seen_queries = {}, {}, set()
 
     def count(bucket: dict, reason: str):
+        """Count one skipped item by reason."""
         bucket[reason] = bucket.get(reason, 0) + 1
 
     rows = read_captions(creator_dir)
@@ -134,6 +135,7 @@ def load_creator(creator_dir: Path, transcripts_name: str = TRANSCRIPTS_FILE,
 
 
 def _script_mix(texts: list[str]) -> dict[str, int]:
+    """How many texts are written in each script."""
     counts: dict[str, int] = {}
     for t in texts:
         script = dominant_script(t)
@@ -143,6 +145,7 @@ def _script_mix(texts: list[str]) -> dict[str, int]:
 
 def load_dataset(creator_names: list[str] | None, transcripts_name: str = TRANSCRIPTS_FILE,
                  query_source: str = "caption", library_mode: str = "all") -> tuple[dict[str, dict], dict[str, dict]]:
+    """Load the reels and queries of the chosen creators."""
     if not DATA_DIR.exists():
         raise SystemExit(f"No data folder at {DATA_DIR} — see README.md")
     dirs = sorted(d for d in DATA_DIR.iterdir() if (d / CAPTIONS_FILE).exists())
@@ -170,6 +173,7 @@ def load_dataset(creator_names: list[str] | None, transcripts_name: str = TRANSC
 # ─── Evaluation ────────────────────────────────────────────────────────────────
 
 def evaluate_method(name: str, dataset: dict[str, dict]) -> dict:
+    """Run one method on every creator and measure it."""
     retriever = make_retriever(name)
     per_creator, all_ranks, queries_out = {}, [], []
     index_s = query_s = 0.0
@@ -214,10 +218,12 @@ def evaluate_method(name: str, dataset: dict[str, dict]) -> dict:
 # ─── Reporting ─────────────────────────────────────────────────────────────────
 
 def _pct(x: float) -> str:
+    """0.5 → "50.0"."""
     return f"{100 * x:.1f}"
 
 
 def summary_markdown(results: list[dict], baseline: dict, stats: dict, dataset: dict, config: dict) -> str:
+    """The results as a Markdown report."""
     ok = sorted((r for r in results if "error" not in r), key=lambda r: -r["macro"]["MRR"])
     creators = list(dataset)
     lines = [
@@ -270,6 +276,7 @@ def summary_markdown(results: list[dict], baseline: dict, stats: dict, dataset: 
 
 
 def print_table(results: list[dict], baseline: dict) -> None:
+    """Print the results table."""
     print("\n" + "=" * 78)
     print(f"  {'method':<22}{'R@1':>8}{'R@3':>8}{'R@5':>8}{'MRR':>8}   {'R@3 95% CI':<14}{'ms/q':>7}")
     print("  " + "-" * 76)
@@ -285,6 +292,7 @@ def print_table(results: list[dict], baseline: dict) -> None:
 
 
 def main():
+    """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--methods", nargs="*", help="methods to run (default: all)")
     parser.add_argument("--quick", action="store_true", help=f"only {', '.join(QUICK_METHODS)}")

@@ -19,6 +19,7 @@ from pipeline.video.timeline import SceneTrack, Timeline, VoiceClip
 
 @pytest.fixture
 def client(monkeypatch, tmp_path, make_user_client):
+    """A signed-in user with a fake video agent."""
     import pipeline.agents.video_agent as agent
     import pipeline.video.creator_visual as creator_visual
 
@@ -47,6 +48,7 @@ def client(monkeypatch, tmp_path, make_user_client):
 
 
 def _wait(client, job_id):
+    """Poll a render until it ends."""
     for _ in range(100):
         job = client.get(f"/video/status/{job_id}").json()
         if job["status"] in ("done", "error"):
@@ -56,6 +58,7 @@ def _wait(client, job_id):
 
 
 def test_generate_poll_and_download(client, sample_production_plan):
+    """Generate poll and download."""
     res = client.post("/video/generate", json={"plan": sample_production_plan})
     assert res.status_code == 200
     job = _wait(client, res.json()["jobId"])
@@ -67,15 +70,18 @@ def test_generate_poll_and_download(client, sample_production_plan):
 
 
 def test_rejects_bad_mode(client, sample_production_plan):
+    """Rejects bad mode."""
     res = client.post("/video/generate", json={"plan": sample_production_plan, "mode": "fancy"})
     assert res.status_code == 400
 
 
 def test_rejects_empty_plan(client):
+    """Rejects empty plan."""
     assert client.post("/video/generate", json={"plan": {"scenes": []}}).status_code == 400
 
 
 def test_unknown_job_404(client):
+    """Unknown job 404."""
     assert client.get("/video/status/nope").status_code == 404
     assert client.get("/video/file/nope").status_code == 404
 
@@ -83,6 +89,8 @@ def test_unknown_job_404(client):
 # ── Creator photos: upload → match → reviewed choices reach the agent ─────────
 
 class FakeLibrary:
+    """Stands in for the photo matcher."""
+
     threshold = 0.064
 
     def __init__(self, folder):
@@ -95,12 +103,14 @@ class FakeLibrary:
 
 @pytest.fixture
 def asset_client(client, monkeypatch):
+    """The client with the fake photo matcher."""
     monkeypatch.setattr(server, "_get_library",
                         lambda ws, lib_id: FakeLibrary(server._library_dir(ws, lib_id)))
     return client
 
 
 def _upload(client):
+    """Upload one photo and one other file."""
     files = [("files", ("cafe.jpg", b"img", "image/jpeg")), ("files", ("notes.txt", b"x", "text/plain"))]
     res = client.post("/assets/upload", files=files)
     assert res.status_code == 200
@@ -108,23 +118,27 @@ def _upload(client):
 
 
 def test_upload_keeps_only_photos_and_serves_them(asset_client):
+    """Upload keeps only photos and serves them."""
     data = _upload(asset_client)
     assert [p["name"] for p in data["photos"]] == ["01_cafe.jpg"]
     assert asset_client.get(data["photos"][0]["url"]).content == b"img"
 
 
 def test_upload_rejects_no_photos(asset_client):
+    """Upload rejects no photos."""
     res = asset_client.post("/assets/upload", files=[("files", ("a.txt", b"x", "text/plain"))])
     assert res.status_code == 400
 
 
 def test_bad_library_ids_rejected(asset_client):
+    """Bad library ids rejected."""
     assert asset_client.get("/assets/..%2F..%2Fserver/file/x.jpg").status_code in (400, 404)
     assert asset_client.post("/assets/match", json={"libraryId": "nope", "plan": {}}).status_code == 400
     assert asset_client.post("/assets/match", json={"libraryId": "0" * 12, "plan": {}}).status_code == 404
 
 
 def test_match_returns_suggestion_per_scene(asset_client, sample_production_plan):
+    """Match returns suggestion per scene."""
     lib = _upload(asset_client)["libraryId"]
     res = asset_client.post("/assets/match", json={"libraryId": lib, "plan": sample_production_plan})
     assert res.status_code == 200
@@ -135,6 +149,7 @@ def test_match_returns_suggestion_per_scene(asset_client, sample_production_plan
 
 
 def test_reviewed_choices_reach_video_agent(asset_client, sample_production_plan):
+    """Reviewed choices reach video agent."""
     lib = _upload(asset_client)["libraryId"]
     res = asset_client.post("/video/generate", json={"plan": sample_production_plan, "assetLibraryId": lib,
                                                      "sceneAssets": {"0": "01_cafe.jpg", "1": None}})
@@ -147,6 +162,7 @@ def test_reviewed_choices_reach_video_agent(asset_client, sample_production_plan
 # ── Access control ────────────────────────────────────────────────────────────
 
 def test_signed_out_requests_are_refused(client, sample_production_plan):
+    """Signed out requests are refused."""
     anon = TestClient(server.app)
     assert anon.post("/video/generate", json={"plan": sample_production_plan}).status_code == 401
     assert anon.get("/video/status/0123456789ab").status_code == 401
@@ -157,6 +173,7 @@ def test_signed_out_requests_are_refused(client, sample_production_plan):
 
 
 def test_render_goes_to_the_owners_workspace(client, sample_production_plan):
+    """Render goes to the owners workspace."""
     res = client.post("/video/generate", json={"plan": sample_production_plan})
     _wait(client, res.json()["jobId"])
     out_dir = client.calls[-1]["out_dir"]
@@ -164,6 +181,7 @@ def test_render_goes_to_the_owners_workspace(client, sample_production_plan):
 
 
 def test_other_users_cannot_see_jobs_or_videos(client, sample_production_plan):
+    """Other users cannot see jobs or videos."""
     job_id = client.post("/video/generate", json={"plan": sample_production_plan}).json()["jobId"]
     _wait(client, job_id)
     other = client.make_user_client("intruder@example.com")
@@ -172,6 +190,7 @@ def test_other_users_cannot_see_jobs_or_videos(client, sample_production_plan):
 
 
 def test_other_users_cannot_use_or_see_photos(asset_client, sample_production_plan):
+    """Other users cannot use or see photos."""
     data = _upload(asset_client)
     other = asset_client.make_user_client("intruder@example.com")
     assert other.get(data["photos"][0]["url"]).status_code == 404
@@ -183,6 +202,7 @@ def test_other_users_cannot_use_or_see_photos(asset_client, sample_production_pl
 
 
 def test_failed_render_refunds_the_credit(client, monkeypatch, sample_production_plan):
+    """Failed render refunds the credit."""
     import pipeline.agents.video_agent as agent
 
     def broken(*args, **kwargs):
@@ -194,6 +214,7 @@ def test_failed_render_refunds_the_credit(client, monkeypatch, sample_production
 
 
 def test_successful_render_uses_one_credit(client, sample_production_plan):
+    """Successful render uses one credit."""
     job_id = client.post("/video/generate", json={"plan": sample_production_plan}).json()["jobId"]
     assert _wait(client, job_id)["status"] == "done"
     assert client.get("/billing/me").json()["usage"]["render"]["used"] == 1
@@ -230,6 +251,7 @@ def finished(client, monkeypatch, sample_production_plan):
 
 
 def test_swap_visual_renders_a_new_version(client, finished):
+    """Swap visual renders a new version."""
     res = client.post("/video/edit", json={"jobId": finished, "scene": 0, "kind": "swap", "option": "close_up"})
     assert res.status_code == 200
     job = _wait(client, res.json()["jobId"])
@@ -240,6 +262,7 @@ def test_swap_visual_renders_a_new_version(client, finished):
 
 
 def test_edit_validation(client, finished):
+    """Edit validation."""
     post = lambda **b: client.post("/video/edit", json={"jobId": finished, "scene": 0, **b})  # noqa: E731
     assert post(kind="swap", option="teleport").status_code == 400
     assert post(kind="swap", option="custom", description=" ").status_code == 400
@@ -256,6 +279,7 @@ def test_edit_validation(client, finished):
 
 
 def test_visual_options(client, finished):
+    """Visual options."""
     res = client.post("/video/visual-options", json={"jobId": finished, "scene": 0})
     assert res.status_code == 200
     body = res.json()
@@ -264,6 +288,7 @@ def test_visual_options(client, finished):
 
 
 def test_other_user_cannot_edit(client, finished):
+    """Other user cannot edit."""
     other = client.make_user_client("intruder@example.com")
     assert other.post("/video/edit", json={"jobId": finished, "scene": 0, "kind": "swap",
                                            "option": "still"}).status_code == 404
@@ -273,6 +298,7 @@ def test_other_user_cannot_edit(client, finished):
 # ── Guard rails on edits ──────────────────────────────────────────────────────
 
 def test_unsafe_edit_text_is_refused(client, finished):
+    """Unsafe edit text is refused."""
     res = client.post("/video/edit", json={"jobId": finished, "scene": 0, "kind": "swap", "option": "custom",
                                            "description": "a shirtless man and a nude woman"})
     assert res.status_code == 422 and "family-friendly" in res.json()["detail"]

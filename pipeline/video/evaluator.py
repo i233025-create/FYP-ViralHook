@@ -38,12 +38,14 @@ TOLERANCE = 3.0
 
 def ratio_similarity(measured: float | None, target: float | None,
                      tolerance: float = TOLERANCE) -> float | None:
+    """1.0 when measured equals target, lower the further apart they are."""
     if not measured or not target or measured <= 0 or target <= 0:
         return None
     return round(max(0.0, 1.0 - abs(math.log(measured / target)) / math.log(tolerance)), 4)
 
 
 def profile_targets(profile: dict) -> dict:
+    """The creator's measured shot length and speaking speed."""
     return {
         "avg_shot_duration": (profile.get("visual_analysis") or {}).get("mean_avg_shot_duration"),
         "speech_rate_wpm": (profile.get("audio_analysis") or {}).get("mean_speech_rate_wpm"),

@@ -32,6 +32,8 @@ os.environ["VIDEO_PYTHON"] = ""
 # off unless a test switches them on — the blocklist and prompt guard always run.
 os.environ["GUARDRAIL_LLM"] = "0"
 os.environ["GUARDRAIL_FRAMES"] = "0"
+# No web searches: fact tests switch this on with fake services
+os.environ["FACT_SEARCH"] = "0"
 
 
 # ── Markers ───────────────────────────────────────────────────────────────────

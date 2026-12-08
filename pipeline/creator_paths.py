@@ -26,6 +26,8 @@ WORKSPACE_ENV = "VIRALHOOK_WORKSPACE"
 
 @dataclass(frozen=True)
 class CreatorPaths:
+    """Where each of one creator's files is."""
+
     input_videos: Path
     chroma_db: Path
     temp_audio: Path
@@ -35,6 +37,7 @@ class CreatorPaths:
 
     @classmethod
     def legacy(cls) -> "CreatorPaths":
+        """The old locations inside the module folders (command-line use)."""
         m1, m2 = ROOT / "module1_style_extraction", ROOT / "module2_multimodal_rag"
         return cls(input_videos=m1 / "input_videos", chroma_db=m1 / "chroma_db", temp_audio=m1 / "temp_audio",
                    text_profile=m1 / "creator_profile.json",
@@ -43,6 +46,7 @@ class CreatorPaths:
 
     @classmethod
     def at(cls, root: str | Path) -> "CreatorPaths":
+        """The same files inside one workspace folder."""
         root = Path(root)
         return cls(input_videos=root / "input_videos", chroma_db=root / "chroma_db", temp_audio=root / "temp_audio",
                    text_profile=root / "creator_profile.json",
@@ -51,6 +55,7 @@ class CreatorPaths:
 
     @classmethod
     def from_env(cls) -> "CreatorPaths":
+        """The workspace named in the environment, else the old locations."""
         root = os.getenv(WORKSPACE_ENV, "").strip()
         return cls.at(root) if root else cls.legacy()
 

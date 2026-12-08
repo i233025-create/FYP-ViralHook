@@ -45,6 +45,7 @@ MODEL_LOAD_LOCK = threading.RLock()
 
 
 def _model(name: str):
+    """Load an embedding model once and share it between threads."""
     if name not in _models:
         with MODEL_LOAD_LOCK:
             if name not in _models:   # another thread may have loaded it meanwhile

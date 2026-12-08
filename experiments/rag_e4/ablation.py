@@ -131,16 +131,19 @@ def leak(text: str, vocab: frozenset) -> tuple[float, list[str]]:
 # ─── Run ───────────────────────────────────────────────────────────────────────
 
 def _key(rec: dict) -> tuple:
+    """What identifies one run, so finished runs are skipped."""
     return rec["model"], rec["arm"], rec["topic"], rec["hook"], rec["run"]
 
 
 def read_jsonl(path: Path) -> list[dict]:
+    """Read a JSON Lines file ([] if missing)."""
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def _default_workspace() -> Path | None:
+    """The first user workspace that has a profile."""
     users = ROOT / "data" / "users"
     found = [p for p in users.iterdir() if (p / "creator_profile.json").exists()] if users.exists() else []
     return found[0] if len(found) == 1 else None
@@ -148,6 +151,7 @@ def _default_workspace() -> Path | None:
 
 def run(tag: str, models: list[str], judge: str, runs: int, n_hooks: int, n_topics: int,
         workspace: Path | None, asr_column: str) -> Path:
+    """Generate and score the scripts of every arm."""
     from pipeline.agents import scripting_agent as sa
     from pipeline.creator_paths import CreatorPaths
     from pipeline.local_llm import LocalLLMError
@@ -239,6 +243,7 @@ BLIND_HELP = ("urdu_quality 1–5: does this sound like natural Roman Urdu a Pak
 
 
 def blind(tag: str, seed: int = 0) -> Path:
+    """Make a shuffled sheet for blind human rating."""
     recs = [r for r in read_jsonl(DATA_DIR / f"e4_ablation_{tag}.jsonl") if r.get("ok")]
     if not recs:
         raise SystemExit("No scripts yet — run first")
@@ -256,6 +261,7 @@ def blind(tag: str, seed: int = 0) -> Path:
 
 
 def read_ratings(path: Path) -> dict[str, float]:
+    """Read the human ratings from the sheet."""
     if not path.exists():
         return {}
     ratings = {}
@@ -283,6 +289,7 @@ def paired_deltas(recs: list[dict], metric: str) -> dict[str, list[float]]:
 
 
 def _mean_sd(values: list[float]) -> str:
+    """Mean ± standard deviation as text."""
     if not values:
         return "–"
     sd = statistics.stdev(values) if len(values) > 1 else 0.0
@@ -293,6 +300,7 @@ LOWER_IS_BETTER = {"asr_leak"}
 
 
 def _delta(values: list[float], rng: random.Random, lower_is_better: bool = False) -> str:
+    """Mean difference with its confidence interval and a verdict."""
     if len(values) < 2:
         return "–"
     lo, hi = _ci(values, rng)
@@ -302,6 +310,7 @@ def _delta(values: list[float], rng: random.Random, lower_is_better: bool = Fals
 
 
 def report(tag: str) -> Path:
+    """Write the results report."""
     all_recs = read_jsonl(DATA_DIR / f"e4_ablation_{tag}.jsonl")
     recs = [r for r in all_recs if r.get("ok")]
     if not recs:
@@ -359,6 +368,7 @@ def report(tag: str) -> Path:
 
 
 def main() -> None:
+    """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")

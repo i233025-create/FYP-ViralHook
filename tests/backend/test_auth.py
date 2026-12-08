@@ -32,6 +32,7 @@ PASSWORD = "correct horse battery"
 
 @pytest.fixture
 def env(tmp_path):
+    """An app with its own empty database and a test mailer."""
     url = f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
     migrate(url)
     engine = make_engine(url)
@@ -74,10 +75,12 @@ def env(tmp_path):
 
 
 def signup(client, email="sara@example.com", name="Sara", password=PASSWORD):
+    """Create an account through the API."""
     return client.post("/auth/signup", json={"name": name, "email": email, "password": password})
 
 
 def link_token(mailer, kind):
+    """The token from the last email's link."""
     match = re.search(rf"/{kind}\?token=([\w-]+)", mailer.sent[-1].body)
     assert match, mailer.sent[-1].body
     return match.group(1)
@@ -86,6 +89,7 @@ def link_token(mailer, kind):
 # ─── Signup / login / me ──────────────────────────────────────────────────────
 
 def test_signup_creates_user_signs_in_and_sends_verification(env):
+    """Signup creates user signs in and sends verification."""
     r = signup(env.client, email="  Sara@Example.COM ")
     assert r.status_code == 201
     user = r.json()["user"]
@@ -100,6 +104,7 @@ def test_signup_creates_user_signs_in_and_sends_verification(env):
 
 
 def test_signup_rejects_duplicate_email_and_weak_passwords(env):
+    """Signup rejects duplicate email and weak passwords."""
     assert signup(env.client).status_code == 201
     assert signup(TestClient(env.app), email="SARA@example.com").status_code == 409
     for bad in ["short", "aaaaaaaaaaaa", "sara2@example.com"]:
@@ -109,6 +114,7 @@ def test_signup_rejects_duplicate_email_and_weak_passwords(env):
 
 
 def test_login_logout_and_protected_route(env):
+    """Login logout and protected route."""
     signup(env.client)
     fresh = TestClient(env.app)
     assert fresh.get("/private").status_code == 401
@@ -123,6 +129,7 @@ def test_login_logout_and_protected_route(env):
 
 
 def test_unknown_email_and_wrong_password_look_the_same(env):
+    """Unknown email and wrong password look the same."""
     signup(env.client)
     c = TestClient(env.app)
     a = c.post("/auth/login", json={"email": "nobody@example.com", "password": PASSWORD})
@@ -131,6 +138,7 @@ def test_unknown_email_and_wrong_password_look_the_same(env):
 
 
 def test_forged_or_expired_access_token_is_rejected(env):
+    """Forged or expired access token is rejected."""
     from backend.security import create_access_token
     signup(env.client)
     c = TestClient(env.app)
@@ -141,6 +149,7 @@ def test_forged_or_expired_access_token_is_rejected(env):
 
 
 def test_deactivated_user_loses_access_immediately(env):
+    """Deactivated user loses access immediately."""
     signup(env.client)
     with env.Session() as s:
         s.scalar(select(User)).is_active = False
@@ -152,6 +161,7 @@ def test_deactivated_user_loses_access_immediately(env):
 # ─── Refresh rotation ─────────────────────────────────────────────────────────
 
 def test_refresh_rotates_token(env):
+    """Refresh rotates token."""
     signup(env.client)
     old = env.client.cookies.get("vh_refresh")
     assert env.client.post("/auth/refresh").status_code == 200
@@ -160,6 +170,7 @@ def test_refresh_rotates_token(env):
 
 
 def test_reusing_a_rotated_refresh_token_revokes_all_sessions(env):
+    """Reusing a rotated refresh token revokes all sessions."""
     signup(env.client)
     stolen = env.client.cookies.get("vh_refresh")
     env.client.post("/auth/refresh")  # legitimate rotation
@@ -176,6 +187,7 @@ def test_reusing_a_rotated_refresh_token_revokes_all_sessions(env):
 
 
 def test_concurrent_refresh_within_grace_does_not_log_everyone_out(env):
+    """Concurrent refresh within grace does not log everyone out."""
     signup(env.client)
     same = env.client.cookies.get("vh_refresh")
     other_tab = TestClient(env.app)
@@ -186,6 +198,7 @@ def test_concurrent_refresh_within_grace_does_not_log_everyone_out(env):
 
 
 def test_logout_all_signs_out_other_devices(env):
+    """Logout all signs out other devices."""
     signup(env.client)
     laptop = TestClient(env.app)
     laptop.post("/auth/login", json={"email": "sara@example.com", "password": PASSWORD})
@@ -196,6 +209,7 @@ def test_logout_all_signs_out_other_devices(env):
 # ─── Email verification (soft) ────────────────────────────────────────────────
 
 def test_verify_email_flow_and_soft_verification(env):
+    """Verify email flow and soft verification."""
     signup(env.client)
     assert env.client.get("/private").status_code == 200        # usable before verifying
     assert env.client.get("/verified-only").status_code == 403  # sensitive actions wait
@@ -207,6 +221,7 @@ def test_verify_email_flow_and_soft_verification(env):
 
 
 def test_resend_verification_retires_the_old_link(env):
+    """Resend verification retires the old link."""
     signup(env.client)
     first = link_token(env.mailer, "verify-email")
     assert env.client.post("/auth/resend-verification").status_code == 202
@@ -217,6 +232,7 @@ def test_resend_verification_retires_the_old_link(env):
 
 
 def test_expired_link_is_rejected(env):
+    """Expired link is rejected."""
     signup(env.client)
     token = link_token(env.mailer, "verify-email")
     with env.Session() as s:
@@ -228,6 +244,7 @@ def test_expired_link_is_rejected(env):
 # ─── Password reset / change ──────────────────────────────────────────────────
 
 def test_forgot_password_never_reveals_whether_an_account_exists(env):
+    """Forgot password never reveals whether an account exists."""
     signup(env.client)
     sent_before = len(env.mailer.sent)
     a = TestClient(env.app).post("/auth/forgot-password", json={"email": "nobody@example.com"})
@@ -237,6 +254,7 @@ def test_forgot_password_never_reveals_whether_an_account_exists(env):
 
 
 def test_reset_password_changes_password_and_signs_out_everywhere(env):
+    """Reset password changes password and signs out everywhere."""
     signup(env.client)
     TestClient(env.app).post("/auth/forgot-password", json={"email": "sara@example.com"})
     token = link_token(env.mailer, "reset-password")
@@ -251,6 +269,7 @@ def test_reset_password_changes_password_and_signs_out_everywhere(env):
 
 
 def test_change_password_keeps_this_session_only(env):
+    """Change password keeps this session only."""
     signup(env.client)
     other = TestClient(env.app)
     other.post("/auth/login", json={"email": "sara@example.com", "password": PASSWORD})
@@ -267,6 +286,7 @@ def test_change_password_keeps_this_session_only(env):
 # ─── Throttling and CSRF ──────────────────────────────────────────────────────
 
 def test_repeated_failures_are_throttled_and_success_resets(env):
+    """Repeated failures are throttled and success resets."""
     signup(env.client)
     c = TestClient(env.app)
     for _ in range(env.settings.max_failures_per_email):
@@ -276,6 +296,7 @@ def test_repeated_failures_are_throttled_and_success_resets(env):
 
 
 def test_foreign_origin_is_blocked_for_state_changes(env):
+    """Foreign origin is blocked for state changes."""
     signup(env.client)
     evil = env.client.post("/auth/logout-all", headers={"Origin": "https://evil.example"})
     assert evil.status_code == 403
@@ -284,6 +305,7 @@ def test_foreign_origin_is_blocked_for_state_changes(env):
 
 
 def test_cookies_are_httponly_and_lax(env):
+    """Cookies are httponly and lax."""
     r = signup(env.client)
     cookies = r.headers.get_list("set-cookie")
     assert len(cookies) == 2
@@ -296,6 +318,7 @@ def test_cookies_are_httponly_and_lax(env):
 # ─── Migrations match the models ──────────────────────────────────────────────
 
 def test_migrations_match_models(tmp_path):
+    """Migrations match models."""
     from alembic.autogenerate import compare_metadata
     from alembic.migration import MigrationContext
     from backend.db import Base
@@ -310,6 +333,7 @@ def test_migrations_match_models(tmp_path):
 
 
 def test_refresh_cookie_path_follows_the_api_proxy_prefix(env):
+    """Refresh cookie path follows the API proxy prefix."""
     r = env.client.post("/auth/signup", headers={"X-Forwarded-Prefix": "/api"},
                         json={"name": "P", "email": "p@example.com", "password": PASSWORD})
     refresh = next(c for c in r.headers.get_list("set-cookie") if c.startswith("vh_refresh="))

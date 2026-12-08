@@ -93,3 +93,12 @@ profiles_archive/
 # E5 generated clips (large)
 experiments/video_e5/outputs/
 experiments/video_e5/inputs/
+
+# ── Local only: old manual scripts, chat exports, screenshots ────────────────
+/test_script.py
+/test_research.py
+/test_research2.py
+/generate_xml.py
+/mock_export.xml
+/screenshots/
+/20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.txt

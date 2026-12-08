@@ -181,11 +181,13 @@ def scene_dict(scene) -> dict:
 
 
 def tail(scene) -> float:
+    """Silence after a scene, in seconds."""
     t = scene_dict(scene).get("tail")
     return TAIL if t is None else t
 
 
 def voiceovers(story: dict, out: Path) -> list[dict]:
+    """Speak every scene."""
     from pipeline.video.tts import KokoroTTS
     tts = KokoroTTS(voice=story["voice"], lang="a")
     res = []
@@ -207,6 +209,7 @@ def frames_for(seconds: float) -> int:
 
 
 def clips(story: dict, scenes: list[dict], out: Path) -> None:
+    """Generate every scene's clip."""
     import torch
     from diffusers.utils import export_to_video
     pipe = bench.load("ltx098", offload=True)   # T5 off the GPU: longer clips fit
@@ -238,6 +241,7 @@ LOW_W, LOW_H = 448, 800
 
 
 def generate_upscaled(pipe, upsampler, prompt: str, frames: int, seed: int):
+    """Generate a clip and upscale it."""
     import torch
     common = dict(prompt=prompt, num_frames=frames, frame_rate=bench.FPS, decode_timestep=0.05,
                   decode_noise_scale=0.025, image_cond_noise_scale=0.0, guidance_scale=1.0,
@@ -251,6 +255,7 @@ def generate_upscaled(pipe, upsampler, prompt: str, frames: int, seed: int):
 
 
 def _t(s: float) -> str:
+    """Seconds in the subtitle file's time format."""
     h, rem = divmod(s, 3600)
     m, sec = divmod(rem, 60)
     return f"{int(h)}:{int(m):02d}:{sec:05.2f}"
@@ -282,6 +287,7 @@ def captions(story: dict, scenes: list[dict], path: Path) -> Path:
 
 
 def assemble(story: dict, scenes: list[dict], out: Path, name: str) -> Path:
+    """Join clips, voice and captions into the final reel."""
     ass = captions(story, scenes, out / f"{name}.ass")
     n = len(scenes)
     total = sum(sc["duration"] + sc["tail"] for sc in scenes)
@@ -347,6 +353,7 @@ def assemble(story: dict, scenes: list[dict], out: Path, name: str) -> Path:
 
 
 def main() -> None:
+    """Command line entry point."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("story", choices=list(STORIES))
     p.add_argument("--assemble-only", action="store_true", help="reuse voice_*.wav / clip_*.mp4")

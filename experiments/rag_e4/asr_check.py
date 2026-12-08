@@ -68,6 +68,7 @@ SPELLING = {
 
 
 def normalise(text: str) -> list[str]:
+    """Words in one common spelling, so spelling variants don't count as errors."""
     words = []
     for w in tokens(text):
         w = re.sub(r"(.)\1{2,}", r"\1\1", w)          # "bahuuut" → "bahuut"
@@ -91,10 +92,12 @@ def wer(hypothesis: str, reference: str) -> float:
 
 
 def _load(path: Path) -> dict:
+    """Read a JSON file ({} if missing)."""
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def make_sheet(variants: dict[str, str], per_creator: int, seed: int, creators: list[str] | None) -> int:
+    """Make the sheet where a person types what was really said."""
     rng = random.Random(seed)
     rows = []
     for d in sorted(p for p in DATA_DIR.iterdir() if p.is_dir()):
@@ -126,11 +129,13 @@ def make_sheet(variants: dict[str, str], per_creator: int, seed: int, creators: 
 
 
 def _ci(values: list[float], rng: random.Random) -> tuple[float, float]:
+    """95% bootstrap confidence interval of the mean."""
     means = sorted(sum(rng.choice(values) for _ in values) / len(values) for _ in range(BOOTSTRAP))
     return means[int(0.025 * BOOTSTRAP)], means[int(0.975 * BOOTSTRAP) - 1]
 
 
 def score(tag: str) -> str:
+    """Compare every transcript with the human reference."""
     with SHEET.open(encoding="utf-8-sig", newline="") as fh:
         rows = [r for r in csv.DictReader(fh) if (r.get("reference") or "").strip()]
     if not rows:
@@ -163,6 +168,7 @@ def score(tag: str) -> str:
 
 
 def main():
+    """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sheet")

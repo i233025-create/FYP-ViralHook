@@ -54,6 +54,7 @@ def read_captions(creator_dir: Path) -> list[dict]:
 
 
 def load_whisper(model_size: str):
+    """Load faster-whisper, on the GPU if there is one."""
     from faster_whisper import WhisperModel
     try:
         import ctranslate2
@@ -66,6 +67,7 @@ def load_whisper(model_size: str):
 
 
 def transcribe(model, video: Path, language: str | None, initial_prompt: str | None = None) -> dict:
+    """Transcribe one video."""
     segments, info = model.transcribe(str(video), language=language, vad_filter=True, beam_size=5,
                                       initial_prompt=initial_prompt)
     text = " ".join(s.text.strip() for s in segments).strip()
@@ -80,6 +82,7 @@ def transcribe(model, video: Path, language: str | None, initial_prompt: str | N
 def prepare_creator(creator_dir: Path, model_size: str, language: str | None,
                     limit: int | None, force: bool, get_model, out_name: str = TRANSCRIPTS_FILE,
                     initial_prompt: str | None = None) -> None:
+    """Transcribe all of a creator's reels and save the result."""
     rows = read_captions(creator_dir)
     out_path = creator_dir / out_name
     done = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
@@ -121,6 +124,7 @@ def prepare_creator(creator_dir: Path, model_size: str, language: str | None,
 
 
 def main():
+    """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--creators", nargs="*", help="creator folder names (default: all in data/)")
     parser.add_argument("--model", default="small", help="Whisper size: tiny/base/small/medium/large-v3")
@@ -146,6 +150,7 @@ def main():
     model = None
 
     def get_model():
+        """Load Whisper only if something needs transcribing."""
         nonlocal model
         if model is None:
             model = load_whisper(args.model)

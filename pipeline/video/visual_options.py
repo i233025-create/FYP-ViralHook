@@ -54,10 +54,12 @@ def _subject(scene: dict) -> str:
 
 
 def stock_available() -> bool:
+    """True if a stock video API key is set."""
     return bool(os.getenv("PEXELS_API_KEY", "").strip() or os.getenv("PIXABAY_API_KEY", "").strip())
 
 
 def clip_model_label() -> str:
+    """Name of the AI clip model in use."""
     model = os.getenv("VIDEO_CLIP_MODEL", "ltx").strip().lower()
     return "Wan 2.2" if model.startswith("wan") else "LTX-Video"
 
@@ -133,6 +135,7 @@ def suggest_visuals(scene: dict, topic: str = "", niche: str = "", look: list[st
 
 
 def _reframe(text: str, framing: str) -> str:
+    """Replace the camera framing at the start of a prompt."""
     return f"{framing}, {_FRAMING_PREFIX.sub('', text)}" if text else text
 
 

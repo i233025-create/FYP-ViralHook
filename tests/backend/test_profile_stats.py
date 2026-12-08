@@ -15,6 +15,7 @@ from module1_style_extraction.video_profiler import _clean_profile
 
 
 def video(topic, tags, fmt="Review / Recommendations", tone="Enthusiastic", hook="Curiosity Gap"):
+    """One fake video profile."""
     return {"topic": topic, "topic_tags": tags, "content_format": fmt, "tone": tone, "hook_type": hook,
             "pacing": "Moderate", "structure": "Hook → Demo → Verdict", "hook_text": "...",
             "transcript_summary": "..."}
@@ -50,6 +51,7 @@ def fake_embed(texts):
 
 
 def test_one_video_topic_is_not_recurring():
+    """One video topic is not recurring."""
     stats = ps.compute_stats(RABIKA, embed=fake_embed)
     recurring = {t["topic"]: t["videos"] for t in stats["recurring"]}
     assert recurring["Affordable makeup"] == 4          # 4 videos, not 4 tags
@@ -59,6 +61,7 @@ def test_one_video_topic_is_not_recurring():
 
 
 def test_counts_go_into_the_profile_not_the_llm_guess():
+    """Counts go into the profile not the LLM guess."""
     stats = ps.compute_stats(RABIKA, embed=fake_embed)
     llm = {"creator_niche": "Eyeshadow palettes", "dominant_tone": "Educational",
            "signature_hooks": ["Statistic"], "recurring_topics": ["Eyeshadow palettes"]}
@@ -73,12 +76,14 @@ def test_counts_go_into_the_profile_not_the_llm_guess():
 
 
 def test_stats_text_flags_single_video_topics():
+    """Stats text flags single video topics."""
     text = ps.stats_text(ps.compute_stats(RABIKA, embed=fake_embed))
     assert "Content format: Review / Recommendations 6/10" in text
     assert "ONE video only" in text and "Eyeshadow palettes" in text
 
 
 def test_small_creators_count_single_topics():
+    """Small creators count single topics."""
     stats = ps.compute_stats(RABIKA[:2], embed=None)
     assert stats["min_support"] == 1 and stats["recurring"]
 
@@ -92,10 +97,12 @@ def test_small_creators_count_single_topics():
     ("", "Other"),
 ])
 def test_format_answers_snap_to_the_list(value, expected):
+    """Format answers snap to the list."""
     assert ps.normalise_choice(value, ps.FORMATS, "Other") == expected
 
 
 def test_clean_profile_lists_and_choices():
+    """Clean profile lists and choices."""
     p = _clean_profile({"topic": "Sunscreen", "topic_tags": "skincare", "key_phrases": "spf",
                         "content_format": "review", "tone": "honest", "hook_type": "question",
                         "pacing": "fast"})
@@ -106,6 +113,7 @@ def test_clean_profile_lists_and_choices():
 
 
 def test_captions_csv_matches_renamed_uploads(tmp_path):
+    """Captions CSV matches renamed uploads."""
     (tmp_path / "captions.csv").write_text(
         'file,caption\n10 affordable makeup.mp4,"10 affordable makeup products\nworth your money"\n'
         "Best sunscreen.mp4,My holy grail sunscreen\n", encoding="utf-8")
@@ -118,6 +126,7 @@ def test_captions_csv_matches_renamed_uploads(tmp_path):
 
 
 def test_build_creator_profile_sees_every_video(monkeypatch):
+    """Build creator profile sees every video."""
     seen = {}
 
     class Chain:
@@ -135,6 +144,7 @@ def test_build_creator_profile_sees_every_video(monkeypatch):
 
 
 def test_build_creator_profile_without_profiles_fails():
+    """Build creator profile without profiles fails."""
     with pytest.raises(RuntimeError):
         creator_profiler.build_creator_profile(None, [{"topic": "Unknown (empty transcript)"}])
 
@@ -146,6 +156,7 @@ def test_build_creator_profile_without_profiles_fails():
 @pytest.mark.parametrize("text", ["Thanks for watching!", "I", "", "  ", "Thank you. Thank you.",
                                   "Subtitles by the Amara.org community", "you you"])
 def test_asr_noise_catches_whisper_silence(text):
+    """Asr noise catches whisper silence."""
     assert ps.asr_noise(text)
 
 
@@ -155,6 +166,7 @@ def test_asr_noise_catches_whisper_silence(text):
     "GitHub copilot is crazy.",
 ])
 def test_asr_noise_keeps_real_speech(text):
+    """Asr noise keeps real speech."""
     assert not ps.asr_noise(text)
 
 
@@ -164,10 +176,12 @@ def test_asr_noise_keeps_real_speech(text):
     ("3", False), ("10", False), ("", False), ("ig DZ1etjBPvoN", False),
 ])
 def test_informative_title(title, expected):
+    """Informative title."""
     assert ps.informative_title(title) is expected
 
 
 def test_no_speech_and_no_caption_gets_placeholder_not_an_llm_guess():
+    """No speech and no caption gets placeholder not an LLM guess."""
     from module1_style_extraction.video_profiler import extract_video_profile
 
     class NeverCalled:
@@ -179,6 +193,7 @@ def test_no_speech_and_no_caption_gets_placeholder_not_an_llm_guess():
 
 
 def test_no_speech_but_caption_is_profiled_from_the_caption():
+    """No speech but caption is profiled from the caption."""
     from module1_style_extraction.video_profiler import extract_video_profile
 
     seen = {}

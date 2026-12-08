@@ -5,6 +5,7 @@ from pipeline import embeddings
 
 
 def test_concurrent_first_loads_are_serialised_and_loaded_once(monkeypatch):
+    """Concurrent first loads are serialised and loaded once."""
     active, peak, created = [0], [0], []
     gate = threading.Lock()
 

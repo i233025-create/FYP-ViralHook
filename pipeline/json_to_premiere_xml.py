@@ -197,6 +197,7 @@ class ClipRegistry:
     """Tracks registered master clips for the XML <media> section."""
 
     def __init__(self):
+        """Start with no clips."""
         self._clips: dict[str, dict] = {}  # name → {id, duration_frames, type}
 
     def register(self, name: str, duration_frames: int, clip_type: str = "video") -> str:
@@ -213,9 +214,11 @@ class ClipRegistry:
         return self._clips[name]["id"]
 
     def get(self, name: str) -> dict:
+        """The clip with this name."""
         return self._clips[name]
 
     def all(self) -> dict:
+        """Every registered clip."""
         return self._clips
 
 
@@ -627,6 +630,7 @@ def load_scenes_from_scripting_output(
 # ─── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
+    """Command line: convert a saved script to Premiere XML and SRT."""
     parser = argparse.ArgumentParser(
         description="Convert ViralHook Scripting Agent output to Premiere Pro XML + SRT"
     )

@@ -43,6 +43,7 @@ def niche_key(niche: str) -> str:
 
 
 def _parse(ts: str) -> datetime | None:
+    """Parse a snapshot time (None if invalid)."""
     try:
         return datetime.strptime(ts, _ISO).replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
@@ -71,6 +72,7 @@ def load_history(root: Path, key: str, now: datetime,
 
 
 def tracked_ids(history: list[dict[str, dict]]) -> set[str]:
+    """Every video id seen in the saved snapshots."""
     return {vid for snap in history for vid in snap}
 
 

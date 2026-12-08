@@ -10,6 +10,7 @@ from download_reels import already_have, load_reels, read_captions, reel_filenam
 
 
 def test_captions_roundtrip_keeps_urdu_commas_and_newlines(tmp_path):
+    """Captions roundtrip keeps Urdu commas and newlines."""
     path = tmp_path / "captions.csv"
     data = {"ig_a.mp4": "Chapli Kabab, Peshawar\nbest in town", "ig_b.mp4": "روزہ لگ رہا ہے"}
     write_captions(path, data)
@@ -17,10 +18,12 @@ def test_captions_roundtrip_keeps_urdu_commas_and_newlines(tmp_path):
 
 
 def test_read_captions_missing_file_is_empty(tmp_path):
+    """Read captions missing file is empty."""
     assert read_captions(tmp_path / "nope.csv") == {}
 
 
 def test_already_have_needs_csv_entry_and_file(tmp_path):
+    """Already have needs CSV entry and file."""
     captions = {reel_filename("abc"): "x"}
     assert not already_have(tmp_path, captions, "abc")      # listed, not on disk
     (tmp_path / reel_filename("abc")).write_bytes(b"")
@@ -29,6 +32,7 @@ def test_already_have_needs_csv_entry_and_file(tmp_path):
 
 
 def test_load_reels_drops_duplicates_and_incomplete_rows(tmp_path):
+    """Load reels drops duplicates and incomplete rows."""
     path = tmp_path / "x_reels.json"
     path.write_text(json.dumps({"profile": "x", "reels": [
         {"shortcode": "A", "caption": "Glow serum", "video_url": "u1"},

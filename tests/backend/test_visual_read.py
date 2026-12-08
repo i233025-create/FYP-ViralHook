@@ -9,6 +9,7 @@ from module1_style_extraction.creator_profiler import format_profiles
 
 
 def test_merge_lines_merges_ocr_variants_and_drops_handles():
+    """Merge lines merges OCR variants and drops handles."""
     readings = [
         [("Vibecoders implementing", 0.95), ("@techwisdom", 0.99)],
         [("Vibe coders implementing", 0.9), ("the best security vs", 0.85), ("ok", 0.99)],
@@ -18,6 +19,7 @@ def test_merge_lines_merges_ocr_variants_and_drops_handles():
 
 
 def test_pick_keyframes_returns_distinct_frames_in_time_order(tmp_path):
+    """Pick keyframes returns distinct frames in time order."""
     from PIL import Image
     frames = []
     for i, shade in enumerate([0, 0, 0, 255, 255, 128]):
@@ -30,6 +32,7 @@ def test_pick_keyframes_returns_distinct_frames_in_time_order(tmp_path):
 
 
 def test_prompt_text():
+    """Prompt text."""
     text, shown = vr.prompt_text({"on_screen_text": ["POV: light mode"], "scenes": ["A desk"],
                                   "people": "acting / skit", "setting": "home office", "visual_style": ""})
     assert text == "- POV: light mode"
@@ -38,6 +41,7 @@ def test_prompt_text():
 
 
 def test_describe_scenes_survives_ollama_down(monkeypatch, tmp_path):
+    """Describe scenes survives Ollama down."""
     from PIL import Image
     f = tmp_path / "a.jpg"
     Image.new("RGB", (8, 8)).save(f)
@@ -46,6 +50,7 @@ def test_describe_scenes_survives_ollama_down(monkeypatch, tmp_path):
 
 
 def test_read_video_reads_text_from_a_real_clip(tmp_path, monkeypatch):
+    """Read video reads text from a real clip."""
     pytest.importorskip("rapidocr_onnxruntime")
     video = tmp_path / "v.mp4"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=white:s=720x1280:d=3",
@@ -58,6 +63,8 @@ def test_read_video_reads_text_from_a_real_clip(tmp_path, monkeypatch):
 
 
 class _Chain:
+    """Fake LLM chain that records its input."""
+
     def __init__(self):
         self.seen = {}
 
@@ -69,6 +76,7 @@ class _Chain:
 
 
 def test_silent_video_is_profiled_from_screen_text_and_keeps_it():
+    """Silent video is profiled from screen text and keeps it."""
     chain = _Chain()
     visual = {"on_screen_text": ["POV: Frontend gets a response from Backend", "200 OK"],
               "scenes": ["Man at desk looks shocked"], "people": "acting / skit", "setting": "home office"}
@@ -80,6 +88,7 @@ def test_silent_video_is_profiled_from_screen_text_and_keeps_it():
 
 
 def test_speech_video_still_gets_visual_context():
+    """Speech video still gets visual context."""
     chain = _Chain()
     extract_video_profile(chain, "Today I will show you my coding setup", "01.mp4", title="1", visual={})
     assert chain.seen["on_screen_text"] == "(none found)"
@@ -87,6 +96,7 @@ def test_speech_video_still_gets_visual_context():
 
 
 def test_creator_synthesis_sees_what_is_shown():
+    """Creator synthesis sees what is shown."""
     text = format_profiles([{"topic": "t", "visual": {"people": "acting / skit", "setting": "home office desk",
                                                       "on_screen_text": ["POV: light mode"]}}])
     assert "Shown: people: acting / skit; setting: home office desk; on-screen text: POV: light mode" in text

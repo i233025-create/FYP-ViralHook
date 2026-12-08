@@ -137,6 +137,7 @@ def generate_video(script, profile: dict, mode: str = "personalised",
     work.mkdir(parents=True, exist_ok=True)
 
     def step(n: int, detail: str = ""):
+        """Print and report the current step."""
         print(f"[VideoAgent] {n}/{len(STEPS)} {STEPS[n - 1]} {detail}".rstrip())
         if on_step:
             on_step(n, STEPS[n - 1], detail)
@@ -307,6 +308,7 @@ def edit_video(source_dir: str | Path, edit: dict, profile: dict, job_id: str | 
     work.mkdir(parents=True, exist_ok=True)
 
     def step(n: int, detail: str = ""):
+        """Print and report the current step."""
         print(f"[VideoAgent] {n}/{len(STEPS)} {STEPS[n - 1]} {detail}".rstrip())
         if on_step:
             on_step(n, STEPS[n - 1], detail)
@@ -504,6 +506,7 @@ def run_job(job_file: Path) -> dict:
 
 
 def main():
+    """Command line: render a video from a script file."""
     from dotenv import load_dotenv
 
     load_dotenv(ROOT / "module1_style_extraction" / ".env")

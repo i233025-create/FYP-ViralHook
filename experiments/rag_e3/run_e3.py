@@ -49,6 +49,7 @@ METRIC_COLS = [f"R@{k}" for k in KS] + ["MRR"]
 # ─── Dataset ───────────────────────────────────────────────────────────────────
 
 def load_images(folder: Path) -> tuple[list, list[Path]]:
+    """Load every image in a folder."""
     from PIL import Image, ImageOps
     images, paths = [], []
     if not folder.exists():
@@ -71,6 +72,7 @@ def load_images(folder: Path) -> tuple[list, list[Path]]:
 
 
 def read_queries(path: Path) -> list[dict]:
+    """Read the scene queries and their right answers from CSV."""
     with path.open(encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     missing = {"query", "relevant_files"} - set(rows[0].keys() if rows else [])
@@ -87,6 +89,7 @@ def read_queries(path: Path) -> list[dict]:
 
 
 def load_library(lib_dir: Path) -> dict:
+    """Load one photo library with its distractors and queries."""
     asset_imgs, asset_paths = load_images(lib_dir / "assets")
     dist_imgs, dist_paths = load_images(lib_dir / "distractors")
     if not asset_paths:
@@ -114,6 +117,7 @@ def load_library(lib_dir: Path) -> dict:
 
 
 def library_stats(lib: dict) -> dict:
+    """Size and make-up of a library."""
     with_match = sum(1 for r in lib["relevant"] if r)
     categories: dict[str, int] = {}
     for q in lib["queries"]:
@@ -136,6 +140,7 @@ def _display_name(lib: dict, index: int) -> str:
 
 
 def evaluate_method(name: str, libraries: list[dict]) -> dict:
+    """Run one method on every library and measure it."""
     retriever = make_retriever(name)
     per_library, all_ranks, queries_out = {}, [], []
     index_s = query_s = 0.0
@@ -213,10 +218,12 @@ def evaluate_method(name: str, libraries: list[dict]) -> dict:
 # ─── Reporting ─────────────────────────────────────────────────────────────────
 
 def _pct(x) -> str:
+    """0.5 → "50.0" ("—" if not measured)."""
     return "—" if x is None else f"{100 * x:.1f}"
 
 
 def summary_markdown(results: list[dict], baseline: dict, stats: dict, config: dict) -> str:
+    """The results as a Markdown report."""
     ok = sorted((r for r in results if "error" not in r), key=lambda r: -r["macro"]["R@3"])
     libs = list(stats)
     lines = [
@@ -290,6 +297,7 @@ def summary_markdown(results: list[dict], baseline: dict, stats: dict, config: d
 
 
 def print_table(results: list[dict], baseline: dict) -> None:
+    """Print the results table."""
     print("\n" + "=" * 86)
     print(f"  {'method':<22}{'R@1':>7}{'R@3':>7}{'R@5':>7}{'MRR':>7}{'distr.':>8}{'noMatchAUC':>12}{'ms/q':>8}")
     print("  " + "-" * 84)
@@ -304,6 +312,7 @@ def print_table(results: list[dict], baseline: dict) -> None:
 
 
 def main():
+    """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--methods", nargs="*", help="methods to run (default: all)")
     parser.add_argument("--quick", action="store_true", help=f"only {', '.join(QUICK_METHODS)}")

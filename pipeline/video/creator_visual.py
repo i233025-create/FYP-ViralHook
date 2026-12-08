@@ -43,17 +43,21 @@ MEDIUM_TEMPLATE = "a video frame, {}"
 
 
 def _normalize(v: np.ndarray) -> np.ndarray:
+    """Scale vectors to length 1."""
     norm = np.linalg.norm(v, axis=-1, keepdims=True)
     return v / np.where(norm == 0, 1, norm)
 
 
 @dataclass
 class CreatorVisual:
+    """The creator's look: one CLIP vector per past video."""
+
     vectors: np.ndarray                    # (n_videos, 512), L2-normalised
     talking_head_pct: float | None = None
 
     @property
     def centroid(self) -> np.ndarray:
+        """The average look of all videos."""
         return _normalize(self.vectors.mean(axis=0))
 
     def similarity(self, embeddings: np.ndarray) -> np.ndarray:

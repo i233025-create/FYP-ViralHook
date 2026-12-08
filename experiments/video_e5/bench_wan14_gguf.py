@@ -50,10 +50,12 @@ NEGATIVE = ""   # guidance 1.0 (Lightning): the negative prompt is not used
 
 
 def gb() -> float:
+    """Peak GPU memory in GB."""
     return torch.cuda.max_memory_allocated() / 1e9
 
 
 def encode(prompts: dict[str, str]) -> dict[str, torch.Tensor]:
+    """Encode the prompts first, so the text model can leave the GPU."""
     from transformers import AutoTokenizer, UMT5EncoderModel
     t0 = time.time()
     tok = AutoTokenizer.from_pretrained(BASE, subfolder="tokenizer")
@@ -76,6 +78,7 @@ def encode(prompts: dict[str, str]) -> dict[str, torch.Tensor]:
 
 
 def load_pipe():
+    """Load the 4-bit Wan model with the Lightning LoRA."""
     from diffusers import (AutoencoderKLWan, FlowMatchEulerDiscreteScheduler, GGUFQuantizationConfig,
                            WanPipeline, WanTransformer3DModel)
     from huggingface_hub import hf_hub_download
@@ -105,6 +108,7 @@ def load_pipe():
 
 
 def main():
+    """Command line entry point."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--only", nargs="*")

@@ -21,7 +21,7 @@ Adding a new agent:
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 from typing_extensions import TypedDict
 from pydantic import BaseModel, Field
 
@@ -89,8 +89,9 @@ class PipelineState(TypedDict):
 
     Lifecycle:
       Entry point   → sets creator_id, creator_niche, creator_profile
-      ResearchAgent → sets research_output (or research_error)
-      ScriptingAgent→ sets scripting_output (or scripting_error)
+      TrendAgent    → sets research_output (or research_error), topic, trend
+      FactAgent     → sets facts
+      ScriptingAgent→ sets scripts (graph) / scripting_output (single node)
       VisualsAgent  → sets visual_prompts (or visual_error)
       VideoAgent    → sets video_output (or video_error)
     """
@@ -105,7 +106,15 @@ class PipelineState(TypedDict):
     # Accessible to ALL agents — ScriptingAgent uses tone, pacing, hooks etc.
     creator_profile: dict
 
-    # ── Research Agent outputs ─────────────────────────────────────────────────
+    # ── Content graph (pipeline/graph.py) ──────────────────────────────────────
+    topic: str                       # picked by the creator, or the Trend Agent's best
+    trend: Optional[dict]            # why_trending, suggested_angle, evidence
+    facts: Optional[dict]            # fact_agent.plan_facts() / research_facts()
+    scripts: Optional[list]          # [(ScriptOutput, metadata)], one per variant
+    creator_paths: Any               # the creator's workspace (CreatorPaths)
+    on_progress: Any                 # callback(step, detail) for the UI
+
+    # ── Trend Agent outputs ─────────────────────────────────────────────────
     # Set by research_agent.py. None until that node runs.
     research_output: Optional[dict]
     # Schema of research_output (see agents/research_agent.py):

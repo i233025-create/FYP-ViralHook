@@ -10,6 +10,8 @@ import pipeline.local_llm as llm
 
 
 class FakeResponse:
+    """Stands in for an HTTP response."""
+
     def __init__(self, status, payload=None, text="", headers=None):
         self.status_code = status
         self.ok = status < 400
@@ -26,11 +28,13 @@ class FakeResponse:
 
 
 def _groq_ok(content):
+    """A successful Groq answer."""
     return FakeResponse(200, {"choices": [{"message": {"content": content}}]})
 
 
 @pytest.fixture
 def groq_env(monkeypatch):
+    """Use Groq with a fake key."""
     monkeypatch.setenv("LLM_PROVIDER", "groq")
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     monkeypatch.setattr(llm.time, "sleep", lambda s: None)
@@ -42,10 +46,12 @@ def groq_env(monkeypatch):
     ("no hint here", None),
 ])
 def test_seconds_in(text, expected):
+    """Seconds in."""
     assert llm._seconds_in(text) == expected
 
 
 def test_groq_retries_on_rate_limit(monkeypatch, groq_env):
+    """Groq retries on rate limit."""
     responses = iter([FakeResponse(429, text="Rate limit. Please try again in 750ms."),
                       _groq_ok('{"ok": true}')])
     monkeypatch.setattr(llm.requests, "post", lambda *a, **k: next(responses))
@@ -53,6 +59,7 @@ def test_groq_retries_on_rate_limit(monkeypatch, groq_env):
 
 
 def test_groq_error_body_is_reported(monkeypatch, groq_env):
+    """Groq error body is reported."""
     monkeypatch.setattr(llm.requests, "post", lambda *a, **k: FakeResponse(
         400, text='{"error": {"code": "json_validate_failed"}}'))
     with pytest.raises(llm.LocalLLMError, match="json_validate_failed"):
@@ -60,6 +67,7 @@ def test_groq_error_body_is_reported(monkeypatch, groq_env):
 
 
 def test_gpt_oss_gets_low_reasoning_effort(monkeypatch, groq_env):
+    """Gpt oss gets low reasoning effort."""
     sent = {}
 
     def capture(url, headers=None, json=None, timeout=None):
@@ -71,6 +79,7 @@ def test_gpt_oss_gets_low_reasoning_effort(monkeypatch, groq_env):
 
 
 def test_groq_without_key_fails_clearly(monkeypatch):
+    """Groq without key fails clearly."""
     monkeypatch.setenv("LLM_PROVIDER", "groq")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     with pytest.raises(llm.LocalLLMError, match="GROQ_API_KEY"):
@@ -78,6 +87,7 @@ def test_groq_without_key_fails_clearly(monkeypatch):
 
 
 def test_ollama_non_object_json_rejected(monkeypatch):
+    """Ollama non object JSON rejected."""
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setattr(llm.requests, "post", lambda *a, **k: FakeResponse(
         200, {"message": {"content": "[1, 2]"}}))
@@ -86,6 +96,7 @@ def test_ollama_non_object_json_rejected(monkeypatch):
 
 
 def test_thinking_models_answer_without_thinking(monkeypatch):
+    """Thinking models answer without thinking."""
     import pipeline.local_llm as llm
     sent = {}
 
@@ -106,6 +117,7 @@ def test_thinking_models_answer_without_thinking(monkeypatch):
 
 
 def test_release_gpu_unloads_every_loaded_model(monkeypatch):
+    """Release gpu unloads every loaded model."""
     import pipeline.local_llm as llm
 
     posted = []

@@ -38,17 +38,22 @@ class TTSError(RuntimeError):
 
 
 class TTSEngine(Protocol):
+    """What every voice engine must offer."""
+
     def synthesize(self, text: str, out_path: str, speed: float = 1.0) -> VoiceClip:
+        """Speak the text into an audio file."""
         ...
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
 def count_words(text: str) -> int:
+    """Number of words in a text."""
     return len(re.findall(r"[A-Za-z0-9']+", text))
 
 
 def words_per_minute(text: str, seconds: float) -> float:
+    """Speaking speed of a text read in this many seconds."""
     return round(count_words(text) / seconds * 60.0, 1) if seconds > 0 else 0.0
 
 
@@ -73,11 +78,13 @@ class KokoroTTS:
     """Kokoro-82M via the `kokoro` package. Model loads once, on first use."""
 
     def __init__(self, voice: str | None = None, lang: str | None = None):
+        """Choose the voice and language; the model loads on first use."""
         self.voice = voice or os.getenv("KOKORO_VOICE", "af_heart")
         self.lang = lang or os.getenv("KOKORO_LANG", "a")
         self._pipeline = None
 
     def _load(self):
+        """Load Kokoro once."""
         if self._pipeline is None:
             try:
                 from kokoro import KPipeline
@@ -87,6 +94,7 @@ class KokoroTTS:
         return self._pipeline
 
     def synthesize(self, text: str, out_path: str, speed: float = 1.0) -> VoiceClip:
+        """Speak the text into a WAV file, with word timings."""
         import numpy as np
         import soundfile as sf
 

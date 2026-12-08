@@ -1,4 +1,3 @@
-if its not running
 """
 E5 — Image-to-video models for Module 4: Wan 2.2 TI2V-5B vs LTX-Video 0.9.5
 ===========================================================================
@@ -83,6 +82,7 @@ MODELS = {
 
 
 def _image(name: str | None):
+    """The start image, cropped to the output size (None for text-only)."""
     from PIL import Image, ImageOps
     if not name:
         return None
@@ -91,6 +91,7 @@ def _image(name: str | None):
 
 
 def load(model: str, offload: bool):
+    """Load one video model."""
     import torch
     cfg = MODELS[model]
     if model == "ltx":
@@ -122,6 +123,7 @@ def load(model: str, offload: bool):
 
 
 def generate(model: str, pipe, image, prompt: str, frames: int):
+    """Generate one clip."""
     import torch
     cfg = MODELS[model]
     gen = torch.Generator("cuda").manual_seed(SEED)
@@ -143,6 +145,7 @@ def generate(model: str, pipe, image, prompt: str, frames: int):
 
 
 def run(models: list[str], offload: bool, scenes: list[str] | None, scene_set: str) -> None:
+    """Generate every scene with every model and record time and memory."""
     import torch
     from diffusers.utils import export_to_video
 
@@ -180,12 +183,14 @@ def run(models: list[str], offload: bool, scenes: list[str] | None, scene_set: s
 
 
 def _read() -> list[dict]:
+    """Read the saved results."""
     if not RESULTS.exists():
         return []
     return [json.loads(line) for line in RESULTS.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def _frames(path: Path):
+    """All frames of a video."""
     import imageio.v3 as iio
     return list(iio.imiter(path))
 
@@ -201,11 +206,13 @@ def score() -> None:
     proc = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
 
     def img_vec(images):
+        """CLIP vectors of images."""
         with torch.no_grad():
             v = clip.get_image_features(**proc(images=images, return_tensors="pt"))
         return torch.nn.functional.normalize(v, dim=-1)
 
     def txt_vec(text):
+        """CLIP vector of a text."""
         with torch.no_grad():
             v = clip.get_text_features(**proc(text=[text], return_tensors="pt", padding=True, truncation=True))
         return torch.nn.functional.normalize(v, dim=-1)
@@ -253,6 +260,7 @@ def score() -> None:
 
 
 def main() -> None:
+    """Command line entry point."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")

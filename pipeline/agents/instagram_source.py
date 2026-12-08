@@ -74,10 +74,12 @@ class InstagramAPIError(Exception):
 # ─── Config ────────────────────────────────────────────────────────────────────
 
 def _split_list(raw: str) -> list[str]:
+    '''"@a, #b" → ["a", "b"].'''
     return [x.strip().lstrip("@#").lower() for x in raw.split(",") if x.strip()]
 
 
 def config_from_env() -> dict:
+    """Instagram settings from the environment."""
     return {
         "access_token": os.getenv("IG_ACCESS_TOKEN", ""),
         "user_id": os.getenv("IG_USER_ID", ""),
@@ -88,6 +90,7 @@ def config_from_env() -> dict:
 
 
 def missing_config(config: dict) -> list[str]:
+    """Names of the required settings that are not set."""
     names = {"access_token": "IG_ACCESS_TOKEN", "user_id": "IG_USER_ID",
              "creators": "IG_CREATORS"}
     return [env for key, env in names.items() if not config.get(key)]
@@ -100,6 +103,7 @@ class _ItemError(Exception):
 
 
 def _graph_get(path: str, params: dict, config: dict, stats: dict) -> dict:
+    """One Instagram Graph API call, counted in stats."""
     url = f"{GRAPH_URL.format(version=config.get('graph_version') or DEFAULT_GRAPH_VERSION)}/{path}"
     stats["api_calls"] = stats.get("api_calls", 0) + 1
     try:
@@ -143,6 +147,7 @@ def caption_title(caption: str) -> str:
 
 
 def _is_reel(item: dict) -> bool:
+    """True if a post is a reel."""
     if item.get("media_product_type"):
         return item["media_product_type"] == "REELS"
     return item.get("media_type") == "VIDEO"
@@ -150,6 +155,7 @@ def _is_reel(item: dict) -> bool:
 
 def _post(item: dict, username: str, followers: int | None, baseline: float | None,
           found_via: str) -> dict:
+    """An Instagram post in the Trend Agent's video format."""
     caption = item.get("caption") or ""
     return {
         "video_id": item["id"],
@@ -218,6 +224,7 @@ def fetch_creator(username: str, config: dict, now: datetime, stats: dict) -> di
 
 def collect_creator_posts(creators: list[str], config: dict, now: datetime,
                           stats: dict) -> list[dict]:
+    """Recent reels of the listed creators."""
     cutoff = now - timedelta(days=SEARCH_PUBLISHED_DAYS)
     posts: list[dict] = []
     stats.setdefault("failed_creators", {})
@@ -247,6 +254,7 @@ def hashtags_from_queries(queries: list[str]) -> list[str]:
 
 
 def _load_usage(now: datetime) -> dict[str, str]:
+    """Hashtags searched in the last 7 days (Instagram limits them)."""
     try:
         usage = json.loads(USAGE_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -257,6 +265,7 @@ def _load_usage(now: datetime) -> dict[str, str]:
 
 
 def _save_usage(usage: dict[str, str]) -> None:
+    """Save that list."""
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         USAGE_FILE.write_text(json.dumps(usage, indent=2), encoding="utf-8")
@@ -318,6 +327,7 @@ def fetch_hashtag_media(tag: str, config: dict, now: datetime, stats: dict) -> l
 
 def collect_hashtag_posts(tags: list[str], config: dict, now: datetime,
                           stats: dict) -> list[dict]:
+    """Recent reels for hashtags, within Instagram's weekly limit."""
     cutoff = now - timedelta(days=SEARCH_PUBLISHED_DAYS)
     allowed, skipped = reserve_hashtags(tags[:MAX_HASHTAGS_PER_RUN], now)
     stats["hashtags_used"] = allowed

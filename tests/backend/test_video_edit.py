@@ -20,6 +20,8 @@ needs_ffmpeg = pytest.mark.skipif(not renderer.ffmpeg_available(), reason="ffmpe
 
 
 class FakeImageGen:
+    """Image model stand-in that records its seeds."""
+
     def __init__(self):
         self.seeds = []
 
@@ -32,12 +34,14 @@ class FakeImageGen:
 
 
 def resolver(tmp_path, image_gen=None):
+    """An asset resolver without network access."""
     return AssetResolver(tmp_path / "cache", pexels_key="", use_image_gen=image_gen is not None,
                          image_gen=image_gen, image_candidates=1, use_clip_gen=False)
 
 
 @pytest.fixture
 def rendered(tmp_path, sample_production_plan):
+    """A finished fake render to edit."""
     from pipeline.agents.video_agent import generate_video
 
     plan = {**sample_production_plan, "scenes": sample_production_plan["scenes"][:2]}
@@ -47,6 +51,7 @@ def rendered(tmp_path, sample_production_plan):
 
 
 def edit(tmp_path, rendered, change, name="v2", image_gen=None, tts=None):
+    """Apply one scene change to the render."""
     from pipeline.agents.video_agent import edit_video
     return edit_video(Path(rendered["timeline_path"]).parent, change, {}, out_dir=tmp_path / name,
                       tts=tts or FakeTTS(0.3), resolver=resolver(tmp_path, image_gen), use_llm=False,
@@ -55,6 +60,7 @@ def edit(tmp_path, rendered, change, name="v2", image_gen=None, tts=None):
 
 @needs_ffmpeg
 def test_swap_still_regenerates_only_that_scene(tmp_path, rendered):
+    """Swap still regenerates only that scene."""
     gen = FakeImageGen()
     before = rendered["timeline"]
     out = edit(tmp_path, rendered, {"scene": 0, "kind": "swap", "option": "still"}, image_gen=gen)
@@ -67,6 +73,7 @@ def test_swap_still_regenerates_only_that_scene(tmp_path, rendered):
 
 @needs_ffmpeg
 def test_another_take_uses_new_seeds(tmp_path, rendered):
+    """Another take uses new seeds."""
     gen = FakeImageGen()
     first = edit(tmp_path, rendered, {"scene": 0, "kind": "swap", "option": "still"}, "a", image_gen=gen)
     seeds = list(gen.seeds)
@@ -77,6 +84,7 @@ def test_another_take_uses_new_seeds(tmp_path, rendered):
 
 @needs_ffmpeg
 def test_close_up_reframes_queries(tmp_path, rendered):
+    """Close up reframes queries."""
     out = edit(tmp_path, rendered, {"scene": 1, "kind": "swap", "option": "close_up"})
     assert all(sh.query.endswith(" close up") for sh in out["timeline"].scenes[1].shots)
     out2 = edit(tmp_path, out, {"scene": 1, "kind": "swap", "option": "wide"}, "v3")
@@ -86,6 +94,7 @@ def test_close_up_reframes_queries(tmp_path, rendered):
 
 @needs_ffmpeg
 def test_custom_description_replans_the_scene(tmp_path, rendered):
+    """Custom description replans the scene."""
     out = edit(tmp_path, rendered, {"scene": 0, "kind": "swap", "option": "custom",
                                     "description": "sunrise over mountain lake"})
     sc = out["timeline"].scenes[0]
@@ -95,6 +104,7 @@ def test_custom_description_replans_the_scene(tmp_path, rendered):
 
 @needs_ffmpeg
 def test_new_voiceover_moves_later_scenes(tmp_path, rendered):
+    """New voiceover moves later scenes."""
     before = rendered["timeline"]
     longer = before.scenes[0].voiceover + " and a few more words at the end"
     out = edit(tmp_path, rendered, {"scene": 0, "kind": "text", "voiceover": longer, "caption": "NEW"})
@@ -110,6 +120,7 @@ def test_new_voiceover_moves_later_scenes(tmp_path, rendered):
 
 @needs_ffmpeg
 def test_bad_edits_raise(tmp_path, rendered):
+    """Bad edits raise."""
     with pytest.raises(ValueError):
         edit(tmp_path, rendered, {"scene": 9, "kind": "swap", "option": "still"})
     with pytest.raises(ValueError):
@@ -125,6 +136,7 @@ SCENE = {"clip_idea": "Red ball in focus", "voiceover": "red ball test cricket m
 
 
 def test_options_are_generic_and_name_the_subject(monkeypatch):
+    """Options are generic and name the subject."""
     monkeypatch.delenv("PEXELS_API_KEY", raising=False)
     monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
     opts = build_options(SCENE, {"visual_look": ["dim moody lighting"]}, "personalised")
@@ -137,6 +149,7 @@ def test_options_are_generic_and_name_the_subject(monkeypatch):
 
 
 def test_reshoot_plan_sources_and_takes():
+    """Reshoot plan sources and takes."""
     shots = SCENE["shots"]
     assert reshoot_plan("stock", shots)[0]["prefer"] == "stock"
     assert reshoot_plan("still", shots)[0]["prefer"] == "image"
@@ -150,6 +163,7 @@ def test_reshoot_plan_sources_and_takes():
 
 
 def test_suggestions_are_filtered_and_optional(monkeypatch):
+    """Suggestions are filtered and optional."""
     monkeypatch.setattr(local_llm, "chat_json", lambda prompt, **kw: {"ideas": [
         "Bowler releases a red cricket ball under floodlights", "Red ball in focus",
         "bowler releases a red cricket ball under floodlights", "ok", "Wicket keeper gloves catch a white ball"]})

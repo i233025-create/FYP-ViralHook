@@ -35,11 +35,13 @@ ENGLISH_FILE = "transcripts_small_en.json"
 
 
 def _load(path: Path) -> dict:
+    """Read a JSON file ({} if missing)."""
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def romanize_creator(creator_dir: Path, urdu_name: str, english_name: str, out_name: str,
                      llm: str | None, limit: int | None, force: bool, convert=romanize) -> dict:
+    """Convert one creator's Urdu transcripts to Roman Urdu."""
     urdu = _load(creator_dir / urdu_name)
     if not urdu:
         print(f"[romanize] {creator_dir.name}: no {urdu_name} — skipped")
@@ -70,6 +72,7 @@ def romanize_creator(creator_dir: Path, urdu_name: str, english_name: str, out_n
 
 
 def main():
+    """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--creators", nargs="*", help="creator folder names (default: all with the Urdu file)")
     parser.add_argument("--urdu", default="transcripts_turbo_ur.json", help="Urdu-script transcripts file")

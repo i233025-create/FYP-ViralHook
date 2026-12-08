@@ -6,11 +6,14 @@ mp = pytest.importorskip("module2_multimodal_rag.multimodal_profiler")
 
 
 class FakeEmbedder:
+    """Returns the same vector for every text."""
+
     def embed_query(self, text):
         return [0.1] * 384
 
 
 def test_process_video_reuses_module1(monkeypatch, tmp_path):
+    """Process video reuses module1."""
     def no_whisper(*a, **k):
         raise AssertionError("Whisper must not run when Module 1 has the transcript")
     monkeypatch.setattr(mp, "_transcribe_and_profile", no_whisper)
@@ -27,6 +30,7 @@ def test_process_video_reuses_module1(monkeypatch, tmp_path):
 
 
 def test_process_video_falls_back_without_module1(monkeypatch, tmp_path):
+    """Process video falls back without module1."""
     calls = []
     monkeypatch.setattr(mp, "_transcribe_and_profile",
                         lambda *a, **k: calls.append(1) or ("hello", {"topic": "x"}))

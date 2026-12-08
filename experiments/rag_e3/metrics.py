@@ -34,6 +34,7 @@ def first_relevant_ranks(scores: np.ndarray, relevant: list[set[int]]) -> np.nda
 
 
 def summarize(ranks: np.ndarray, ks=KS) -> dict[str, float]:
+    """Recall@k and MRR of a list of ranks."""
     ranks = np.asarray(ranks)
     out = {f"R@{k}": float(np.mean(ranks <= k)) for k in ks}
     out["MRR"] = float(np.mean(1.0 / ranks))

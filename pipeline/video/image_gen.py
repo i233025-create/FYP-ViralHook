@@ -27,10 +27,13 @@ IMAGE_SIZE = (768, 1344)   # SDXL portrait bucket, close to 9:16
 
 
 class ImageGenError(RuntimeError):
+    """An image could not be generated."""
+
     pass
 
 
 def image_gen_enabled() -> bool:
+    """False when VIDEO_IMAGE_GEN is off."""
     return os.getenv("VIDEO_IMAGE_GEN", "sdxl_lightning").lower() not in ("off", "none", "0", "false")
 
 
@@ -38,10 +41,12 @@ class SDXLLightning:
     """Lazy-loaded SDXL-Lightning text-to-image pipeline."""
 
     def __init__(self, base: str | None = None):
+        """Choose the base model; it loads on first use."""
         self.base = base or os.getenv("SDXL_BASE", "stabilityai/stable-diffusion-xl-base-1.0")
         self._pipe = None
 
     def _load(self):
+        """Load SDXL Lightning once."""
         if self._pipe is not None:
             return self._pipe
         try:
@@ -71,6 +76,7 @@ class SDXLLightning:
         return pipe
 
     def generate(self, prompt: str, out_path: str | Path, seed: int | None = None) -> Path:
+        """Generate one image and save it; the same prompt gives the same seed."""
         import torch
 
         pipe = self._load()

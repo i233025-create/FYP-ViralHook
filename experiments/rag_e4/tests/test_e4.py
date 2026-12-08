@@ -18,16 +18,19 @@ ROMAN = ["Dosto aaj hum Pindi mein hain. Yeh shop bohat famous hai. Bas yahi tha
 
 
 def _write(path: Path, data: dict):
+    """Write data to a JSON file."""
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
 def test_wer_normalises_roman_spelling():
+    """Wer normalises Roman spelling."""
     assert asr_check.wer("yeh bohat acha hay", "ye bahut accha hai") == 0.0
     assert asr_check.wer("aaj hum shop par", "aaj hum shop par hain") == pytest.approx(1 / 5)
     assert asr_check.wer("", "") == 0.0
 
 
 def test_romanize_creator_saves_and_skips_done(tmp_path):
+    """Romanize creator saves and skips done."""
     _write(tmp_path / "ur.json", {"a.mp4": {"text": "آج ہم"}, "b.mp4": {"text": "شوپ"}})
     _write(tmp_path / "en.json", {"a.mp4": {"text": "today we"}})
     calls = []
@@ -45,6 +48,7 @@ def test_romanize_creator_saves_and_skips_done(tmp_path):
 
 
 def test_romanize_creator_records_failures(tmp_path):
+    """Romanize creator records failures."""
     _write(tmp_path / "ur.json", {"a.mp4": {"text": "آج ہم"}})
 
     def broken(text, hint, model=None):
@@ -55,6 +59,7 @@ def test_romanize_creator_records_failures(tmp_path):
 
 
 def test_style_cards_use_other_creators_as_background(tmp_path):
+    """Style cards use other creators as background."""
     creators = {
         "A": {"roman": ROMAN, "english": ["", ""], "captions": ["Ye hai Pindi #pindi"]},
         "B": {"roman": ["Dosto aaj hum ghar par hain bas", "Dosto aaj hum bahar hain bas"],
@@ -69,6 +74,7 @@ def test_style_cards_use_other_creators_as_background(tmp_path):
 
 
 def test_load_creator_skips_short_transcripts(tmp_path):
+    """Load creator skips short transcripts."""
     _write(tmp_path / "roman.json", {"a.mp4": {"text": ROMAN[0]}, "b.mp4": {"text": "bas"}})
     with (tmp_path / "captions.csv").open("w", encoding="utf-8", newline="") as f:
         csv.writer(f).writerows([["file", "caption"], ["a.mp4", "Pindi"], ["b.mp4", ""]])
@@ -77,6 +83,7 @@ def test_load_creator_skips_short_transcripts(tmp_path):
 
 
 def test_sheet_and_score(tmp_path, monkeypatch):
+    """Sheet and score."""
     data = tmp_path / "data"
     (data / "A").mkdir(parents=True)
     _write(data / "A" / "x.json", {"ig_1.mp4": {"text": ROMAN[0]}, "ig_2.mp4": {"text": ROMAN[1]}})

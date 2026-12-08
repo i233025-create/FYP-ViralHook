@@ -15,6 +15,7 @@ ROOT = Path(__file__).parent.parent.parent
 
 
 def test_creator_paths_layouts(tmp_path, monkeypatch):
+    """Creator paths layouts."""
     ws = CreatorPaths.at(tmp_path)
     assert ws.text_profile == tmp_path / "creator_profile.json"
     assert ws.chroma_db == tmp_path / "chroma_db"
@@ -28,6 +29,7 @@ def test_creator_paths_layouts(tmp_path, monkeypatch):
 
 
 def test_workspace_for_rejects_path_tricks():
+    """Workspace for rejects path tricks."""
     for bad in ["", "../etc", "abc", "0123456789ab/..", "A" * 32]:
         with pytest.raises(ValueError):
             workspace_for(bad)
@@ -35,6 +37,7 @@ def test_workspace_for_rejects_path_tricks():
 
 
 def test_child_dir_never_escapes(tmp_path):
+    """Child dir never escapes."""
     (tmp_path / "0123456789ab").mkdir()
     assert child_dir(tmp_path, "0123456789ab") == tmp_path / "0123456789ab"
     assert child_dir(tmp_path, "..") is None
@@ -42,6 +45,7 @@ def test_child_dir_never_escapes(tmp_path):
 
 
 def test_archive_and_restore_round_trip(tmp_path):
+    """Archive and restore round trip."""
     ws = Workspace(tmp_path)
     paths = ws.creator
     paths.input_videos.mkdir(parents=True)
@@ -70,6 +74,7 @@ def test_module1_config_follows_the_workspace(tmp_path):
 
 
 def test_profile_endpoint_is_per_user(make_user_client):
+    """Profile endpoint is per user."""
     pytest.importorskip("httpx")
     from backend.workspace import workspace_for as ws_for
 
@@ -84,6 +89,7 @@ def test_profile_endpoint_is_per_user(make_user_client):
 
 
 def test_legacy_migration_copies_and_refuses_to_overwrite(tmp_path, monkeypatch):
+    """Legacy migration copies and refuses to overwrite."""
     import backend.migrate_legacy_creator as mig
     from backend import workspace
 

@@ -21,6 +21,7 @@ PROFILE = {
 
 
 def test_chain_sends_filled_prompt_without_chat_prefix(monkeypatch):
+    """Chain sends filled prompt without chat prefix."""
     sent = {}
 
     def fake(prompt, **kwargs):
@@ -44,6 +45,7 @@ def test_chain_sends_filled_prompt_without_chat_prefix(monkeypatch):
 
 
 def test_creator_chain_uses_its_own_settings(monkeypatch):
+    """Creator chain uses its own settings."""
     seen = {}
     monkeypatch.setattr(llm_chain, "chat_json", lambda prompt, **kw: seen.update(kw) or {"ok": 1})
     create_creator_profile_chain().invoke({"context": "Video 1: ...", "stats": "Videos analysed: 1"})
@@ -51,6 +53,7 @@ def test_creator_chain_uses_its_own_settings(monkeypatch):
 
 
 def test_extract_profile_retries_invalid_llm_json(monkeypatch):
+    """Extract profile retries invalid LLM JSON."""
     answers = iter([LocalLLMError("invalid JSON from small model"), dict(PROFILE)])
 
     def flaky(prompt, **kwargs):
@@ -67,6 +70,7 @@ def test_extract_profile_retries_invalid_llm_json(monkeypatch):
 
 
 def test_provider_label(monkeypatch):
+    """Provider label."""
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:1.5b")
     assert llm_chain.provider_label() == "ollama (qwen2.5:1.5b)"
@@ -81,11 +85,13 @@ def test_provider_label(monkeypatch):
     ({"transcript": "Road towards Pavanji", "language": "en"}, False),     # too short
 ])
 def test_usable_for_style(example, usable):
+    """Usable for style."""
     from pipeline.agents.scripting_agent import usable_for_style
     assert usable_for_style(example) is usable
 
 
 def test_baseline_confidence_depends_on_word_count():
+    """Baseline confidence depends on word count."""
     from pipeline.agents.scripting_agent import build_style_baseline
     short = build_style_baseline([{"transcript": "You can do it. Start now."}], {})
     long = build_style_baseline([{"transcript": "You can do it. Start now. " * 40}], {})

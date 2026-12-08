@@ -31,11 +31,13 @@ BGE_QUERY = "Represent this sentence for searching relevant passages: "
 
 
 def _device() -> str:
+    '''"cuda" if there is a GPU, else "cpu".'''
     import torch
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 def _params_m(model) -> float:
+    """Model size in millions of parameters."""
     return round(sum(p.numel() for p in model.parameters()) / 1e6, 1)
 
 
@@ -50,10 +52,13 @@ def _embeddings(output) -> np.ndarray:
 
 
 def _normalize(x: np.ndarray) -> np.ndarray:
+    """Scale vectors to length 1."""
     return x / np.clip(np.linalg.norm(x, axis=-1, keepdims=True), 1e-9, None)
 
 
 class AssetRetriever:
+    """What every photo search method must offer."""
+
     name: str = "base"
     route: str = ""
     params_m: float | None = None
@@ -62,9 +67,11 @@ class AssetRetriever:
     thresholdable: bool = True
 
     def index(self, images: list, paths: list[Path]) -> None:
+        """Store the photos to search."""
         raise NotImplementedError
 
     def score(self, queries: list[str]) -> np.ndarray:
+        """Score every photo for every query."""
         raise NotImplementedError
 
 
@@ -74,6 +81,7 @@ class HFImageText(AssetRetriever):
     route = "A: image–text embedding"
 
     def __init__(self, name: str, model_id: str, text_padding: str | bool = True):
+        """Remember the model; it loads on first use."""
         self.name = name
         self.model_id = model_id
         # SigLIP was trained with text padded to max_length; padding differently hurts it.
@@ -81,6 +89,7 @@ class HFImageText(AssetRetriever):
         self._model = None
 
     def _load(self):
+        """Load the model once."""
         if self._model is None:
             from transformers import AutoModel, AutoProcessor
             self._processor = AutoProcessor.from_pretrained(self.model_id)
@@ -89,6 +98,7 @@ class HFImageText(AssetRetriever):
         return self._model
 
     def index(self, images: list, paths: list[Path]) -> None:
+        """Embed the photos."""
         import torch
         model = self._load()
         vecs = []
@@ -99,6 +109,7 @@ class HFImageText(AssetRetriever):
         self._image_vecs = _normalize(np.concatenate(vecs))
 
     def score(self, queries: list[str]) -> np.ndarray:
+        """Similarity of every query and photo."""
         import torch
         model = self._load()
         batch = self._processor(text=queries, padding=self.text_padding, truncation=True,
@@ -114,10 +125,12 @@ class MultilingualCLIP(AssetRetriever):
     route = "A: image–text embedding"
 
     def __init__(self, name: str = "mclip"):
+        """The two models load on first use."""
         self.name = name
         self._models = None
 
     def _load(self):
+        """Load the image and the text model once."""
         if self._models is None:
             from sentence_transformers import SentenceTransformer
             image_model = SentenceTransformer("sentence-transformers/clip-ViT-B-32", device=_device())
@@ -127,11 +140,13 @@ class MultilingualCLIP(AssetRetriever):
         return self._models
 
     def index(self, images: list, paths: list[Path]) -> None:
+        """Embed the photos."""
         image_model, _ = self._load()
         self._image_vecs = np.asarray(image_model.encode(images, batch_size=8, normalize_embeddings=True,
                                                          show_progress_bar=False))
 
     def score(self, queries: list[str]) -> np.ndarray:
+        """Similarity of every query and photo."""
         _, text_model = self._load()
         return np.asarray(text_model.encode(queries, normalize_embeddings=True,
                                             show_progress_bar=False)) @ self._image_vecs.T
@@ -149,11 +164,13 @@ class CaptionThenText(AssetRetriever):
     TEXT_MODEL = "BAAI/bge-small-en-v1.5"
 
     def __init__(self, name: str = "caption"):
+        """The models load on first use."""
         self.name = name
         self._text_model = None
         self.captions: dict[str, str] = {}
 
     def _caption(self, images: list, paths: list[Path]) -> list[str]:
+        """Describe each photo with BLIP (cached on disk)."""
         cache_path = paths[0].parent.parent / "captions_blip.json" if paths else None
         cache = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path and cache_path.exists() else {}
         keys = [f"{p.parent.name}/{p.name}" for p in paths]   # assets/ and distractors/ may reuse names
@@ -174,6 +191,7 @@ class CaptionThenText(AssetRetriever):
         return [cache[k] for k in keys]
 
     def _encoder(self):
+        """Load the text model once."""
         if self._text_model is None:
             from sentence_transformers import SentenceTransformer
             self._text_model = SentenceTransformer(self.TEXT_MODEL, device=_device())
@@ -182,11 +200,13 @@ class CaptionThenText(AssetRetriever):
         return self._text_model
 
     def index(self, images: list, paths: list[Path]) -> None:
+        """Describe the photos and embed the descriptions."""
         captions = self._caption(images, paths)
         self._caption_vecs = np.asarray(self._encoder().encode(captions, normalize_embeddings=True,
                                                                show_progress_bar=False))
 
     def score(self, queries: list[str]) -> np.ndarray:
+        """Similarity of every query and photo description."""
         return np.asarray(self._encoder().encode([BGE_QUERY + q for q in queries], normalize_embeddings=True,
                                                  show_progress_bar=False)) @ self._caption_vecs.T
 
@@ -198,15 +218,18 @@ class Hybrid(AssetRetriever):
     thresholdable = False
 
     def __init__(self, name: str, first: AssetRetriever, second: AssetRetriever):
+        """Combine two methods."""
         self.name = name
         self.parts = (first, second)
 
     def index(self, images: list, paths: list[Path]) -> None:
+        """Index the photos with both methods."""
         for part in self.parts:
             part.index(images, paths)
         self.params_m = round(sum(p.params_m or 0 for p in self.parts), 1) or None
 
     def score(self, queries: list[str]) -> np.ndarray:
+        """Add the rank-based (RRF) scores of both methods."""
         return sum(1.0 / (RRF_K + tie_aware_ranks(part.score(queries))) for part in self.parts)
 
 
@@ -231,6 +254,7 @@ QUICK_METHODS = ["clip-b32", "siglip-base", "caption", "siglip-base+caption"]
 
 
 def make_retriever(name: str) -> AssetRetriever:
+    """Create a method by name ("a+b" = hybrid)."""
     if "+" in name:
         first, second = name.split("+", 1)
         return Hybrid(name, make_retriever(first), make_retriever(second))

@@ -17,6 +17,7 @@ UR = ("en", "ur")
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch, tmp_path):
+    """No LLM and an empty cache."""
     def fail(*a, **k):
         raise LocalLLMError("no LLM (test)")
     monkeypatch.setattr(ra, "chat_json", fail)
@@ -26,6 +27,7 @@ def offline(monkeypatch, tmp_path):
 
 
 def _video(title, channel="Some Channel", lang="", tags=()):
+    """One fake video with a title and language."""
     return {"video_id": "v", "title": title, "tags": list(tags), "duration_s": 40,
             "views": 5000, "subscribers": 1000, "language": lang, "channel": channel}
 
@@ -50,10 +52,12 @@ def _video(title, channel="Some Channel", lang="", tags=()):
     ("Me and my dad do this every day", "en"),
 ])
 def test_title_language(title, expected):
+    """Title language."""
     assert ra.title_language(title) == expected
 
 
 def test_english_niche_still_drops_urdu():
+    """English niche still drops Urdu."""
     for t in ("زندگی بدل دینے والی باتیں", "Zindagi badal degi ye baat suno"):
         assert not ra._is_usable(_video(t))
     assert ra._is_usable(_video("Powerful life lessons for success"))
@@ -66,6 +70,7 @@ def test_english_niche_still_drops_urdu():
     "Powerful life lessons in Urdu",            # naming Urdu is fine in an Urdu niche
 ])
 def test_urdu_niche_keeps_urdu_and_english(title):
+    """Urdu niche keeps Urdu and English."""
     assert ra._is_usable(_video(title), UR)
 
 
@@ -77,16 +82,19 @@ def test_urdu_niche_keeps_urdu_and_english(title):
     _video("Powerful life lessons for success", channel="తెలుగు ఛానల్"),
 ])
 def test_urdu_niche_still_drops_arabic_and_hindi(video):
+    """Urdu niche still drops arabic and hindi."""
     assert not ra._is_usable(video, UR)
 
 
 def test_urdu_language_tag_and_channel_are_accepted():
+    """Urdu language tag and channel are accepted."""
     assert ra._is_usable(_video("Zindagi badal degi ye baat suno", lang="ur"), UR)
     assert ra._is_usable(_video("زندگی بدل دینے والی باتیں", channel="اردو چینل"), UR)
     assert not ra._is_usable(_video("Zindagi badal degi ye baat suno", lang="ur"))
 
 
 def test_embed_routes_urdu_niches_to_multilingual_model(monkeypatch):
+    """Embed routes Urdu niches to multilingual model."""
     seen = []
     monkeypatch.setattr(ra, "embed_texts",
                         lambda texts, model_name="en-model": seen.append(model_name) or np.ones((len(texts), 3)))
@@ -96,6 +104,7 @@ def test_embed_routes_urdu_niches_to_multilingual_model(monkeypatch):
 
 
 def _yt(vid, title, channel, hours):
+    """One fake YouTube video."""
     return {
         "video_id": vid, "title": title, "description": "", "tags": [], "channel": channel,
         "channel_id": channel, "language": "", "title_language": ra.title_language(title),
@@ -106,6 +115,7 @@ def _yt(vid, title, channel, hours):
 
 
 def test_run_research_urdu_niche_end_to_end(monkeypatch, sample_creator_profile):
+    """Run research Urdu niche end to end."""
     videos = [_yt("u1", "Kamyabi ka raaz mehnat hai", "c1", 10),
               _yt("u2", "Kamyabi ka asal raaz mehnat hai", "c2", 20),
               _yt("u3", "کامیابی کا راز محنت ہے", "c3", 30),
@@ -144,10 +154,12 @@ def test_run_research_urdu_niche_end_to_end(monkeypatch, sample_creator_profile)
     "Kadwi Hai Magar Sach Hai Ye Baatein! | Zindagi Ki Seekh",
 ])
 def test_roman_urdu_with_names_and_dishes(title):
+    """Roman Urdu with names and dishes."""
     assert ra.title_language(title) == "roman_ur"
 
 
 def test_hi_tag_is_accepted_only_for_urdu_titles_in_urdu_niches():
+    """Hi tag is accepted only for Urdu titles in Urdu niches."""
     roman = _video("Kadwi Hai Magar Sach Hai Ye Baatein", lang="hi")
     english = _video("Powerful life lessons for success", lang="hi")
     hindi = _video("Shri Krishna Ke Yeh Char Baatein Sunlo", lang="hi")

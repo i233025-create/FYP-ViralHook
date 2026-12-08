@@ -69,10 +69,12 @@ HTTP_TIMEOUT = 30
 
 
 def _key(*parts: str) -> str:
+    """Short cache key for some text parts."""
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:16]
 
 
 def _download(url: str, path: Path) -> Path:
+    """Download a file once; later calls reuse it."""
     if path.exists() and path.stat().st_size > 0:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,9 +94,11 @@ class ClipScorer:
     """CLIP ViT-B/32 embeddings (Module 2's model) and image↔text cosine scores."""
 
     def __init__(self):
+        """The tokenizer loads on first use."""
         self._tokenizer = None
 
     def text_embeddings(self, texts: list[str]) -> np.ndarray:
+        """CLIP vectors of texts."""
         import open_clip
         import torch
 
@@ -109,11 +113,13 @@ class ClipScorer:
         return emb.cpu().numpy()
 
     def image_embeddings(self, image_paths: list[str]) -> np.ndarray:
+        """CLIP vectors of images."""
         from module2_multimodal_rag.visual_embedder import embed_frames
 
         return embed_frames(image_paths).astype(np.float32)
 
     def score(self, image_paths: list[str], text: str) -> list[float]:
+        """How well each image matches a text."""
         sims = self.image_embeddings(image_paths) @ self.text_embeddings([text])[0]
         return [round(float(x), 4) for x in sims]
 
@@ -129,11 +135,15 @@ def pick_video_file(video: dict) -> dict | None:
 
 
 class PexelsSource:
+    """Stock video search on Pexels."""
+
     def __init__(self, api_key: str, cache_dir: Path):
+        """Remember the API key and cache folder."""
         self.api_key = api_key
         self.cache_dir = cache_dir / "pexels"
 
     def search(self, query: str, per_page: int = PEXELS_CANDIDATES) -> list[dict]:
+        """Portrait videos that match a query."""
         r = requests.get(PEXELS_SEARCH, headers={"Authorization": self.api_key},
                          params={"query": query, "orientation": "portrait",
                                  "per_page": per_page, "size": "medium"},
@@ -142,9 +152,11 @@ class PexelsSource:
         return [v for v in r.json().get("videos", []) if pick_video_file(v) and v.get("image")]
 
     def thumbnail(self, video: dict) -> Path:
+        """Download a video's preview image."""
         return _download(video["image"], self.cache_dir / "thumbs" / f"{video['id']}.jpg")
 
     def download(self, video: dict) -> Path:
+        """Download the video file."""
         return _download(pick_video_file(video)["link"], self.cache_dir / f"{video['id']}.mp4")
 
 
@@ -161,11 +173,13 @@ class PixabaySource:
     SIZES = ("large", "medium", "small")
 
     def __init__(self, api_key: str, cache_dir: Path):
+        """Remember the API key and cache folder."""
         self.api_key = api_key
         self.cache_dir = cache_dir / "pixabay"
 
     @classmethod
     def _file(cls, hit: dict) -> dict | None:
+        """The preferred file size that is wide enough (None if there is none)."""
         videos = hit.get("videos") or {}
         for size in cls.SIZES:
             f = videos.get(size) or {}
@@ -174,6 +188,7 @@ class PixabaySource:
         return None
 
     def search(self, query: str, per_page: int = PEXELS_CANDIDATES) -> list[dict]:
+        """Videos that match a query (safe search on)."""
         r = requests.get(PIXABAY_SEARCH, params={"key": self.api_key, "q": query[:100],
                                                  "per_page": max(3, per_page), "safesearch": "true"},
                          timeout=HTTP_TIMEOUT)
@@ -191,9 +206,11 @@ class PixabaySource:
         return out
 
     def thumbnail(self, video: dict) -> Path:
+        """Download a video's preview image."""
         return _download(video["image"], self.cache_dir / "thumbs" / f"{video['id'].split(':')[1]}.jpg")
 
     def download(self, video: dict) -> Path:
+        """Download the video file."""
         return _download(video["link"], self.cache_dir / f"{video['id'].split(':')[1]}.mp4")
 
 
@@ -211,6 +228,7 @@ class AssetResolver:
                  clip_threshold: float | None = None, use_image_gen: bool | None = None,
                  image_candidates: int | None = None, clip_gen: LTXClipGen | None = None,
                  use_clip_gen: bool | None = None, frame_guard=None):
+        """Set up the sources; heavy models load when first needed."""
         self.cache_dir = Path(cache_dir)
         key = pexels_key if pexels_key is not None else os.getenv("PEXELS_API_KEY", "")
         self.pexels = PexelsSource(key, self.cache_dir) if key else None
@@ -235,6 +253,7 @@ class AssetResolver:
         self.safety_checked = 0
 
     def _scorer(self) -> ClipScorer | None:
+        """The CLIP scorer, or None if it failed to load."""
         if self._scorer_failed:
             return None
         if self.scorer is None:
@@ -350,6 +369,7 @@ class AssetResolver:
                      note=f"{credit} by {best.get('user', {}).get('name', '?')}")
 
     def _from_image_gen(self, query: str, prompt: str, creator, weight, take: int = 0) -> Asset | None:
+        """Generate a still image with SDXL."""
         if self.image_gen is None:
             self.image_gen = SDXLLightning()
         salt = f"take{take}" if take else ""      # another take = new seeds, new cache entries
@@ -382,6 +402,7 @@ class AssetResolver:
 
     def _from_clip_gen(self, query: str, prompt: str, seconds: float, creator, weight,
                        take: int = 0) -> Asset | None:
+        """Generate a video clip with LTX or Wan."""
         if self.clip_gen is None:
             self.clip_gen = make_clip_gen()
         name = getattr(self.clip_gen, "name", "ltx098")
@@ -440,6 +461,7 @@ class AssetResolver:
 
     def _from_creator_assets(self, query: str, scene: str, library: CreatorAssetLibrary,
                              used_ids: set) -> Asset | None:
+        """The creator's own photo that fits the scene, if any."""
         try:
             found = library.match(scene or query, used_ids)
         except Exception as e:   # model download / unreadable photo → normal chain
@@ -483,6 +505,7 @@ class AssetResolver:
                 return asset
 
         def stock():
+            """Try Pexels, then Pixabay."""
             for src, name in ((self.pexels, "pexels"), (self.pixabay, "pixabay")):
                 if src:
                     found = (self._from_pexels(query, used_ids, creator, creator_weight, seconds=seconds)
@@ -503,6 +526,7 @@ class AssetResolver:
             return None
 
         def image(retry: int = 0):
+            """Try a generated still; a retry asks for a more modest picture."""
             if self.use_image_gen:
                 ip = f"{MODESTY}, {prompt or query}" if retry else (prompt or query)
                 return self._from_image_gen(query, ip, creator, creator_weight, take + SAFETY_TAKE * retry)
@@ -541,6 +565,7 @@ class AssetResolver:
         return False
 
     def _frame_guard(self):
+        """The visual safety checker (None if turned off)."""
         if self.frame_guard is False:
             return None
         if self.frame_guard is None:

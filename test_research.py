@@ -1,3 +1,4 @@
+"""Manual check: ask a running server for Beauty trends and print the answer."""
 import requests, json
 r = requests.post('http://127.0.0.1:8000/research/trends', json={'niche': 'Beauty'}, timeout=120)
 print('status:', r.status_code)

@@ -69,10 +69,13 @@ STYLISED_MOTION = ("characters fully dressed in casual clothes with sleeves, smo
 
 
 class ClipGenError(RuntimeError):
+    """A clip could not be generated."""
+
     pass
 
 
 def _available() -> bool:
+    """True if the needed packages and a GPU are present."""
     if importlib.util.find_spec("diffusers") is None or importlib.util.find_spec("torch") is None:
         return False
     try:
@@ -85,6 +88,7 @@ def _available() -> bool:
 
 
 def clip_gen_enabled() -> bool:
+    """True if AI clips are turned on and can run here."""
     mode = os.getenv("VIDEO_CLIP_GEN", "auto").strip().lower()
     if mode in ("off", "none", "0", "false"):
         return False
@@ -135,18 +139,21 @@ class LTXClipGen:
 
     @staticmethod
     def frames(seconds: float) -> int:
+        """Number of frames for a clip length."""
         return frames_for(seconds)
 
     def prepare(self, prompts: list[str]):
         """Nothing to precompute (T5 stays loaded with the pipeline)."""
 
     def __init__(self, upscale: bool | None = None):
+        """Read the upscale setting; the model loads on first use."""
         self.upscale = (os.getenv("VIDEO_CLIP_UPSCALE", "0").strip().lower() in ("1", "true", "yes")
                         if upscale is None else upscale)
         self._pipe = None
         self._upsampler = None
 
     def _load(self):
+        """Load LTX-Video once."""
         if self._pipe is not None:
             return self._pipe
         try:
@@ -177,6 +184,7 @@ class LTXClipGen:
         return pipe
 
     def _frames(self, prompt: str, frames: int, seed: int):
+        """Generate the frames of one clip."""
         import torch
         pipe = self._load()
         gen = lambda: torch.Generator("cuda").manual_seed(seed)  # noqa: E731
@@ -205,6 +213,7 @@ class LTXClipGen:
         return out_path
 
     def unload(self):
+        """Free the GPU memory."""
         self._pipe = self._upsampler = None
         gc.collect()
         try:
@@ -246,12 +255,14 @@ class WanClipGen:
     upscale = False
 
     def __init__(self, quant: str | None = None):
+        """Choose the compressed model version; it loads on first use."""
         self.quant = quant or os.getenv("VIDEO_WAN_QUANT", "Q4_K_M")
         self._pipe = None
         self._embeds: dict = {}
 
     @staticmethod
     def frames(seconds: float) -> int:
+        """Number of frames for a clip length."""
         return wan_frames(seconds)
 
     def prepare(self, prompts: list[str]):
@@ -280,6 +291,7 @@ class WanClipGen:
         _empty_cuda()
 
     def _load(self):
+        """Load Wan 2.2 once."""
         if self._pipe is not None:
             return self._pipe
         try:
@@ -331,11 +343,13 @@ class WanClipGen:
         return out_path
 
     def unload(self):
+        """Free the GPU memory."""
         self._pipe = None
         _empty_cuda()
 
 
 def _empty_cuda():
+    """Release unused GPU memory."""
     gc.collect()
     try:
         import torch

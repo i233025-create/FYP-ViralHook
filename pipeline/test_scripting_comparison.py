@@ -45,10 +45,12 @@ def load_trend() -> dict | None:
 
 
 def _fmt(value) -> str:
+    """A score for the table ("n/a" if not measured)."""
     return "  n/a" if value is None else f"{value:5.1f}"
 
 
 def main(topic_arg: str | None = None):
+    """Run every ablation mode on one topic and compare the scores."""
     trend = None if topic_arg else load_trend()
     topic = topic_arg or (trend or {}).get("topic") or FALLBACK_TOPIC
 

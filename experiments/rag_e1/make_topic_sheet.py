@@ -64,6 +64,7 @@ def build_rows(creator_dir: Path, transcripts_name: str = TRANSCRIPTS_FILE) -> l
 
 
 def write_sheet(creator_dir: Path, rows: list[dict]) -> Path:
+    """Write the labelling sheet as CSV."""
     out = creator_dir / TOPICS_FILE
     with out.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["file", "transcript_preview", "topic"])
@@ -73,6 +74,7 @@ def write_sheet(creator_dir: Path, rows: list[dict]) -> Path:
 
 
 def main():
+    """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--creators", nargs="+", required=True, help="creator folder names under data/")
     parser.add_argument("--transcripts", default=TRANSCRIPTS_FILE, help="transcripts file in each creator folder")

@@ -26,6 +26,7 @@ TEST_CREATOR_ID = "test_creator_001"
 
 
 def run_test(niche: str | None = None):
+    """Run the agent live for a niche and print what it finds."""
     profile = {}
     if PROFILE_PATH.exists():
         profile = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))

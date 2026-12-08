@@ -27,6 +27,7 @@ def sfx_table() -> dict:
 
 
 def main() -> None:
+    """Command line: generate a story's sound effects."""
     import soundfile as sf
     import torch
     from diffusers import AudioLDM2Pipeline

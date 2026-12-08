@@ -16,6 +16,7 @@ LONG = ("a red leather cricket ball with a raised white stitched seam spins slow
 
 
 def fake_llm(monkeypatch, answer):
+    """Replace the LLM with a fixed answer and record the prompts."""
     calls = []
 
     def chat_json(prompt, **kw):
@@ -26,6 +27,7 @@ def fake_llm(monkeypatch, answer):
 
 
 def test_good_answer_is_used_and_look_appended(monkeypatch):
+    """Good answer is used and look appended."""
     calls = fake_llm(monkeypatch, {"scenes": [
         {"scene": 1, "shots": [{"query": "red cricket ball", "prompt": LONG}]},
         {"scene": 2, "shots": [{"query": "cricket stadium crowd", "prompt": LONG.replace("spins", "rolls")}]},
@@ -39,6 +41,7 @@ def test_good_answer_is_used_and_look_appended(monkeypatch):
 
 
 def test_banned_subject_or_short_prompt_falls_back_per_scene(monkeypatch):
+    """Banned subject or short prompt falls back per scene."""
     fake_llm(monkeypatch, {"scenes": [
         {"scene": 1, "shots": [{"query": "red cricket ball", "prompt": LONG}]},
         {"scene": 2, "shots": [{"query": "phone comments", "prompt": "a hand holds a phone showing "
@@ -49,6 +52,7 @@ def test_banned_subject_or_short_prompt_falls_back_per_scene(monkeypatch):
 
 
 def test_too_few_shots_reuses_good_ones(monkeypatch):
+    """Too few shots reuses good ones."""
     fake_llm(monkeypatch, {"scenes": [{"scene": 1, "shots": [{"query": "cricket ball", "prompt": LONG}]}]})
     out = write_shot_prompts(SCENES, [2, 1], topic=TOPIC)
     assert [s["query"] for s in out[0]] == ["cricket ball", "cricket ball close up"]
@@ -57,12 +61,14 @@ def test_too_few_shots_reuses_good_ones(monkeypatch):
 
 
 def test_missing_topic_word_is_added(monkeypatch):
+    """Missing topic word is added."""
     fake_llm(monkeypatch, {"scenes": [{"shots": [{"query": "red ball", "prompt": LONG.replace("cricket ", "")}]}]})
     out = write_shot_prompts(SCENES[:1], [1], topic=TOPIC)
     assert out[0][0]["prompt"].startswith("cricket scene: ")
 
 
 def test_animated_creator_medium_leads(monkeypatch):
+    """Animated creator medium leads."""
     calls = fake_llm(monkeypatch, {"scenes": [{"scene": 1, "shots": [{"query": "cricket ball", "prompt": LONG}]}]})
     look = ["3D animated render", "office or desk workspace"]
     out = write_shot_prompts(SCENES[:1], [1], topic=TOPIC, look=look)
@@ -74,17 +80,20 @@ def test_animated_creator_medium_leads(monkeypatch):
 
 
 def test_no_scenes_raises(monkeypatch):
+    """No scenes raises."""
     fake_llm(monkeypatch, {"oops": 1})
     with pytest.raises(ValueError):
         write_shot_prompts(SCENES, [1, 1], topic=TOPIC)
 
 
 def test_off_switch(monkeypatch):
+    """Off switch."""
     monkeypatch.setenv("VIDEO_PROMPT_WRITER", "off")
     assert prompt_writer.prompt_writer_enabled() is False
 
 
 def test_repeated_queries_get_made_distinct(monkeypatch):
+    """Repeated queries get made distinct."""
     shots = [{"query": "cricket ball", "prompt": LONG},
              {"query": "cricket ball", "prompt": LONG.replace("red leather", "white leather")}]
     fake_llm(monkeypatch, {"scenes": [{"scene": 1, "shots": shots}]})

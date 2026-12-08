@@ -63,6 +63,7 @@ def write_captions(path: Path, captions: dict[str, str]) -> None:
 
 
 def reel_filename(shortcode: str) -> str:
+    """File name of a reel."""
     return f"ig_{shortcode}.mp4"
 
 
@@ -87,6 +88,7 @@ def load_reels(path: Path) -> list[dict]:
 # ─── Download ─────────────────────────────────────────────────────────────────
 
 def download_file(session, url: str, dest: Path) -> None:
+    """Download one file; a partial download never looks complete."""
     tmp = dest.with_suffix(".part")
     with session.get(url, stream=True, timeout=120) as r:
         r.raise_for_status()
@@ -97,6 +99,7 @@ def download_file(session, url: str, dest: Path) -> None:
 
 
 def download_all(reels: list[dict], creator_dir: Path, sleep: float) -> None:
+    """Download a creator's reels, with a pause between them."""
     import requests
 
     session = requests.Session()
@@ -128,6 +131,7 @@ def download_all(reels: list[dict], creator_dir: Path, sleep: float) -> None:
 
 
 def main():
+    """Command line entry point."""
     # Windows consoles default to cp1252 and crash on emoji in captions.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

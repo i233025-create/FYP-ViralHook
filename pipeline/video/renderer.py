@@ -43,14 +43,18 @@ SEGMENT_ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_
 
 
 class RenderError(RuntimeError):
+    """FFmpeg failed or a shot has no visual."""
+
     pass
 
 
 def ffmpeg_available() -> bool:
+    """True if FFmpeg is installed."""
     return shutil.which("ffmpeg") is not None
 
 
 def _run(cmd: list[str], cwd: str | Path | None = None):
+    """Run a command; raise RenderError with its output if it fails."""
     result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     if result.returncode != 0:
         raise RenderError(f"ffmpeg failed: {' '.join(cmd[:6])}…\n{result.stderr[-1500:]}")
@@ -59,6 +63,7 @@ def _run(cmd: list[str], cwd: str | Path | None = None):
 # ─── Captions (ASS) ───────────────────────────────────────────────────────────
 
 def ass_time(seconds: float) -> str:
+    """Seconds in the subtitle file's time format."""
     cs = max(0, int(round(seconds * 100)))
     h, rem = divmod(cs, 360000)
     m, rem = divmod(rem, 6000)
@@ -85,6 +90,7 @@ def chunk_words(words: list, size: int = KARAOKE_WORDS) -> list[list]:
 
 
 def _norm(token: str) -> str:
+    """A word in lower case without punctuation."""
     return re.sub(r"[^\w']", "", token).lower()
 
 
@@ -131,6 +137,7 @@ def karaoke_style(font: str, look: dict | None) -> str:
 
 
 def build_ass(timeline: Timeline) -> str:
+    """The subtitle file (ASS) with the captions in the creator's look."""
     look = timeline.style.caption_look
     font = caption_font(look)
     w, h = timeline.width, timeline.height
@@ -192,6 +199,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # ─── Shots ────────────────────────────────────────────────────────────────────
 
 def frame_count(start: float, end: float, fps: int) -> int:
+    """Number of frames between two times."""
     return max(1, round(end * fps) - round(start * fps))
 
 
@@ -211,6 +219,7 @@ def zoompan_expr(motion: str, strength: float, frames: int) -> tuple[str, str, s
 
 
 def shot_command(shot: Shot, out_path: str, timeline: Timeline) -> list[str]:
+    """The FFmpeg command that renders one shot."""
     if shot.asset is None:
         raise RenderError(f"Shot {shot.query!r} has no asset")
     w, h, fps = timeline.width, timeline.height, timeline.fps
@@ -233,6 +242,7 @@ def shot_command(shot: Shot, out_path: str, timeline: Timeline) -> list[str]:
 # ─── Audio ────────────────────────────────────────────────────────────────────
 
 def audio_command(timeline: Timeline, out_path: str, music: str | None = None) -> list[str]:
+    """The FFmpeg command that mixes the voiceover and optional music."""
     total = round(timeline.duration, 3)
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
     parts = []
