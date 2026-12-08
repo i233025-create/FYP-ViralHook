@@ -1,6 +1,9 @@
 """
-research_agent.py — LangGraph Research Agent Node
-==================================================
+research_agent.py — Trend Agent: what to make next
+===================================================
+The Research Agent was split in two: this file finds TRENDS, fact_agent.py finds
+FACTS about the chosen topic. The file keeps its old name (experiments import it).
+
 Finds what is trending in the creator's niche RIGHT NOW from real platform
 data. Every number in the output comes from real posts; the local LLM only
 does language work (queries, names, explanations).
@@ -15,6 +18,10 @@ the trend definition — are shared and the two versions compare fairly.
 Flow:
   [1] Query generation   local LLM turns the creator profile into 5 short
                          search-bar queries (fallback: recurring_topics + niche).
+                         With profile["video_topics"] (what each past video was
+                         about) the queries follow those subjects and the
+                         creator's format, and are kept for a week so daily
+                         snapshots keep measuring the same searches.
   [2] Discovery          youtube: search.list twice per query — last 14 days
                          and last 3 days (order=viewCount favours old videos,
                          so the 3-day search keeps the growth check honest)
@@ -41,7 +48,14 @@ Flow:
                          (tags are hashtag spam) → near-duplicates collapsed
                          → AgglomerativeClustering (cosine, complete).
   [5] Trend definition   docs/trend_sources_comparison.pdf, section 3.
-                         Clusters with creator_fit < 0.45 are dropped. Each
+                         Clusters with creator_fit < 0.45 are dropped.
+                         creator_fit = cosine vs recurring_topics, or, with
+                         video_topics, the local LLM's 0-10 judgement of
+                         "could this creator make this, in their format?"
+                         (≥ 7 kept). Cosine can't do that: for a "Science"
+                         explainer it kept every title with the word
+                         "science" (experiments, kids' crafts) and dropped
+                         "Sleep paralysis explained". Each
                          remaining cluster gets 4 checks:
                            overperforms  median outlier ≥ 1.5
                            growing       measured (≥ 2 posts seen in an
@@ -109,7 +123,9 @@ from typing import Any, Callable
 import numpy as np
 import requests
 from dotenv import load_dotenv
+from requests.adapters import HTTPAdapter
 from sklearn.cluster import AgglomerativeClustering
+from urllib3.util.retry import Retry
 
 # Load .env — check both locations
 load_dotenv(Path(__file__).parent.parent.parent / "module1_style_extraction" / ".env")
@@ -197,6 +213,14 @@ MIN_CREATOR_FIT = 0.45            # cosine vs recurring_topics; below = outside 
 MULTILINGUAL_CLUSTER_DISTANCE = _env_number("MULTILINGUAL_CLUSTER_DISTANCE", 0.44)
 MULTILINGUAL_MIN_CREATOR_FIT = _env_number("MULTILINGUAL_MIN_CREATOR_FIT", 0.50)
 
+# Creators with at least this many known past videos get queries and creator_fit
+# from what those videos are really about (see judge_fit)
+MIN_VIDEO_TOPICS = 3
+MIN_JUDGED_FIT = _env_number("MIN_JUDGED_FIT", 0.7)
+MAX_JUDGED_CLUSTERS = 60
+JUDGE_BATCH = 10
+QUERIES_TTL_HOURS = 24 * 7
+
 # Trend definition (step 5) — docs/trend_sources_comparison.pdf, section 3
 OVERPERFORM_OUTLIER = _env_number("OVERPERFORM_OUTLIER", 1.5)   # median outlier ≥ this
 GROWTH_RATIO_MIN = _env_number("GROWTH_RATIO_MIN", 1.3)         # recent vs earlier upload rate
@@ -240,10 +264,12 @@ YOUTUBE_PLAYLIST_ITEMS_URL = "https://www.googleapis.com/youtube/v3/playlistItem
 # ─── Cache Utilities ───────────────────────────────────────────────────────────
 
 def _cache_path(key: str) -> Path:
+    """Cache file of a key."""
     return CACHE_DIR / f"{hashlib.md5(key.encode()).hexdigest()}.json"
 
 
 def _load_cache(key: str, ttl_hours: float = CACHE_TTL_HOURS) -> Any | None:
+    """Cached data, or None if missing or too old."""
     path = _cache_path(key)
     if not path.exists():
         return None
@@ -259,6 +285,7 @@ def _load_cache(key: str, ttl_hours: float = CACHE_TTL_HOURS) -> Any | None:
 
 
 def _save_cache(key: str, data: Any) -> None:
+    """Save data with the current time."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     try:
         with open(_cache_path(key), "w", encoding="utf-8") as f:
@@ -306,12 +333,80 @@ def _fallback_queries(profile: dict, niche: str) -> list[str]:
     return unique[:MAX_QUERIES]
 
 
+def _research_model() -> str | None:
+    """Model for queries, fit and labels: RESEARCH_MODEL, else SCRIPT_MODEL (None = the default).
+    A 3B model repeats the creator's old videos as queries; 7B and up find new ones."""
+    return os.getenv("RESEARCH_MODEL") or os.getenv("SCRIPT_MODEL") or None
+
+
+def _video_topics(profile: dict) -> list[str]:
+    """Topics of the creator's past videos ([] if too few to rely on)."""
+    topics = [t for t in profile.get("video_topics") or [] if t]
+    return topics if len(topics) >= MIN_VIDEO_TOPICS else []
+
+
+def _creator_brief(profile: dict, niche: str) -> str:
+    """What the creator really makes, for the LLM prompts. '' without known past videos."""
+    topics = _video_topics(profile)
+    if not topics:
+        return ""
+    return (f"Creator niche: {profile.get('creator_niche') or niche}\n"
+            f"Format of their videos: {profile.get('content_format') or 'unknown'}\n"
+            f"Their past videos were about: {json.dumps(topics[:30], ensure_ascii=False)}\n")
+
+
+def _queries_from_videos(profile: dict, niche: str) -> list[str]:
+    """Search queries from the creator's past videos, kept for a week. [] if not possible."""
+    brief = _creator_brief(profile, niche)
+    if not brief:
+        return []
+    cache_key = f"queries_v2_{brief}"
+    cached = _load_cache(cache_key, ttl_hours=QUERIES_TTL_HOURS)
+    if cached:
+        return cached
+    prompt = (
+        "You help a short-form video creator find trending topics on YouTube Shorts.\n"
+        f"{brief}\n"
+        f"Write {MAX_QUERIES} YouTube searches that find popular videos on subjects this creator could cover next.\n"
+        "Rules:\n"
+        "- 2-3 very common words that millions of people search, no punctuation\n"
+        "- name a broad subject area most of their past videos belong to, plus a plain word for their format\n"
+        "- each search about a different subject area; ignore past videos that are off-topic for the niche\n"
+        "- plain endings like facts, explained, tips, review, recipe; never secrets, mysteries, revealed or a year\n"
+        "Examples for a history explainer: 'ancient rome facts', 'world war explained', 'medieval life facts'.\n"
+        "Examples for a home cook: 'easy chicken recipe', 'quick breakfast ideas', 'street food recipe'.\n"
+        'Return JSON: {"queries": ["...", "..."]}'
+    )
+    try:
+        queries = _usable_queries(chat_json(prompt, temperature=0.2, max_tokens=200, model=_research_model()))
+    except LocalLLMError as e:
+        print(f"[ResearchAgent] Query LLM unavailable ({e})")
+        return []
+    if len(queries) < MAX_QUERIES:
+        return []
+    _save_cache(cache_key, queries)
+    return queries
+
+
+def _usable_queries(result: dict) -> list[str]:
+    """The LLM's queries that look like real searches, without repeats."""
+    return list(dict.fromkeys(
+        re.sub(r"\s+20\d\d$", "", q.strip().lower())     # models add an old year ("makeup trends 2023")
+        for q in result.get("queries", [])
+        if isinstance(q, str) and 2 <= len(q.split()) <= 5 and len(q) <= 50
+        and not re.search(r"[:;\"()]", q)
+    ))[:MAX_QUERIES]
+
+
 def generate_queries(profile: dict, niche: str) -> list[str]:
     """
     Ask the local LLM for specific YouTube search queries based on the
     creator profile. Tops up with profile-based queries if the LLM fails
     or returns too few.
     """
+    from_videos = _queries_from_videos(profile, niche)
+    if from_videos:
+        return from_videos
     fallback = _fallback_queries(profile, niche)
     prompt = (
         "You help a short-form video creator find trending topics on YouTube Shorts.\n"
@@ -328,18 +423,12 @@ def generate_queries(profile: dict, niche: str) -> list[str]:
         'Return JSON: {"queries": ["...", "..."]}'
     )
     try:
-        result = chat_json(prompt, temperature=0.4, max_tokens=200)
-        raw = result.get("queries", [])
-        llm_queries = [
-            q.strip().lower() for q in raw
-            if isinstance(q, str) and 2 <= len(q.split()) <= 5 and len(q) <= 50
-            and not re.search(r"[:;\"()]", q)
-        ]
+        llm_queries = _usable_queries(chat_json(prompt, temperature=0.4, max_tokens=200))
     except LocalLLMError as e:
         print(f"[ResearchAgent] Query LLM unavailable — using profile queries ({e})")
         llm_queries = []
 
-    queries = list(dict.fromkeys(llm_queries))[:MAX_QUERIES]
+    queries = llm_queries
     for q in fallback:
         if len(queries) >= MAX_QUERIES:
             break
@@ -353,7 +442,18 @@ def generate_queries(profile: dict, niche: str) -> list[str]:
 YOUTUBE_QUOTA_USED = {"units": 0}    # reset per run; reported in run stats
 
 
+# One kept-open connection for all YouTube calls. A run makes ~150 small calls
+# (one per channel); a new connection for each was slow and could hang on the
+# lab network. Dropped connections and rate limits (429) are retried.
+YOUTUBE_TIMEOUT = (5, 15)          # seconds: connect, read
+_youtube = requests.Session()
+_youtube.mount("https://", HTTPAdapter(max_retries=Retry(
+    total=3, connect=2, read=2, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504),
+    raise_on_status=False, respect_retry_after_header=False)))
+
+
 def _published_after_iso(now: datetime, days: float = SEARCH_PUBLISHED_DAYS) -> str:
+    """The oldest publish date to search for, in YouTube's format."""
     cutoff = now - timedelta(days=days)
     return cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -370,7 +470,7 @@ def _search_video_ids(query: str, api_key: str, now: datetime,
         return cached
 
     YOUTUBE_QUOTA_USED["units"] += 100
-    response = _yt_get(YOUTUBE_SEARCH_URL, {
+    response = _youtube.get(YOUTUBE_SEARCH_URL, params={
         "part": "id",
         "q": query,
         "type": "video",
@@ -380,28 +480,13 @@ def _search_video_ids(query: str, api_key: str, now: datetime,
         "order": "viewCount",              # outlier score removes big-channel bias
         "maxResults": SEARCH_MAX_RESULTS,
         "key": api_key,
-    })
+    }, timeout=YOUTUBE_TIMEOUT)
     response.raise_for_status()
 
     ids = [item["id"]["videoId"] for item in response.json().get("items", [])
            if item.get("id", {}).get("videoId")]
     _save_cache(cache_key, ids)
     return ids
-
-
-
-def _yt_get(url: str, params: dict) -> requests.Response:
-    """GET with 3 tries for network drops, timeouts and 5xx. 4xx (quota, bad key) fail at once."""
-    for attempt in range(3):
-        try:
-            response = requests.get(url, params=params, timeout=15)
-            if getattr(response, "status_code", 200) < 500 or attempt == 2:
-                return response
-        except (requests.ConnectionError, requests.Timeout):
-            if attempt == 2:
-                raise
-        time.sleep(5 * (attempt + 1))
-    return response
 
 
 def parse_iso_duration(duration: str) -> int:
@@ -418,9 +503,9 @@ def _batched_get(url: str, ids: list[str], part: str, api_key: str) -> list[dict
     items: list[dict] = []
     for i in range(0, len(ids), 50):
         YOUTUBE_QUOTA_USED["units"] += 1
-        response = _yt_get(url, {
+        response = _youtube.get(url, params={
             "part": part, "id": ",".join(ids[i:i + 50]), "key": api_key,
-        })
+        }, timeout=YOUTUBE_TIMEOUT)
         response.raise_for_status()
         items.extend(response.json().get("items", []))
     return items
@@ -476,10 +561,10 @@ def _fetch_subscribers(channel_ids: list[str], api_key: str) -> dict[str, int | 
 def _recent_upload_ids(playlist_id: str, api_key: str) -> list[tuple[str, str]]:
     """(video_id, published_at) of a channel's latest uploads. 1 quota unit."""
     YOUTUBE_QUOTA_USED["units"] += 1
-    response = _yt_get(YOUTUBE_PLAYLIST_ITEMS_URL, {
+    response = _youtube.get(YOUTUBE_PLAYLIST_ITEMS_URL, params={
         "part": "contentDetails", "playlistId": playlist_id,
         "maxResults": BASELINE_UPLOADS, "key": api_key,
-    })
+    }, timeout=YOUTUBE_TIMEOUT)
     response.raise_for_status()
     return [(it["contentDetails"]["videoId"], it["contentDetails"].get("videoPublishedAt", ""))
             for it in response.json().get("items", []) if it.get("contentDetails", {}).get("videoId")]
@@ -506,7 +591,7 @@ def _fetch_channel_baselines(uploads: dict[str, str], api_key: str, now: datetim
             continue
         try:
             items = _recent_upload_ids(playlist, api_key)
-        except requests.RequestException:
+        except requests.HTTPError:
             baselines[cid] = None      # private/removed playlist: subscriber fallback
             continue
         todo[cid] = [vid for vid, pub in items
@@ -536,6 +621,7 @@ def _fetch_view_counts(video_ids: list[str], api_key: str) -> dict[str, int]:
 
 
 def _parse_utc(ts: str) -> datetime | None:
+    """Parse YouTube's date format (None if invalid)."""
     try:
         return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
@@ -665,6 +751,7 @@ DEFAULT_LANGUAGES = tuple(x.strip() for x in os.getenv("TREND_LANGUAGES", "en").
 
 
 def _arabic_script_letters(text: str) -> list[str]:
+    """The Arabic/Urdu-script letters in a text."""
     return [c for c in text if c.isalpha() and "ARABIC" in unicodedata.name(c, "")]
 
 
@@ -709,6 +796,7 @@ def title_language(title: str) -> str:
 
 
 def _allowed_title_languages(languages: tuple[str, ...]) -> set[str]:
+    """Title languages to keep for the chosen search languages."""
     allowed = {"en"} if "en" in languages else set()
     if "ur" in languages:
         allowed |= {"ur", "roman_ur"}
@@ -812,6 +900,7 @@ def collect_videos(queries: list[str], api_key: str, now: datetime,
 # ─── [3] Scoring ───────────────────────────────────────────────────────────────
 
 def _hours_since(published_at: str, now: datetime) -> float:
+    """Hours since a video was published."""
     try:
         published = datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
@@ -1027,8 +1116,49 @@ def _growth_score(ratio: float) -> float:
 
 
 def _majority_platform(members: list[dict]) -> str:
+    """The platform most videos of a group come from."""
     platforms = [v.get("platform", "youtube") for v in members]
     return max(set(platforms), key=platforms.count)
+
+
+def judge_fit(videos: list[dict], clusters: list[list[int]], profile: dict,
+              niche: str) -> dict[tuple, float] | None:
+    """
+    cluster → 0-1: could this creator make a video on it, in their own format?
+    Judged by the local LLM from the creator's past videos. Only clusters that
+    can be shown (≥ 2 posts, ≥ 2 creators) are judged, biggest first; the rest
+    are left out. None = not possible (no past videos, LLM down): use cosine.
+    """
+    brief = _creator_brief(profile, niche)
+    if not brief:
+        return None
+    groups = [g for g in clusters if len(g) >= MIN_WEAK_CLUSTER_SIZE
+              and len({videos[i]["channel_id"] for i in g if videos[i].get("channel_id")}) >= MIN_CLUSTER_CHANNELS]
+    groups = sorted(groups, key=len, reverse=True)[:MAX_JUDGED_CLUSTERS]
+    fits: dict[tuple, float] = {}
+    for start in range(0, len(groups), JUDGE_BATCH):
+        batch = groups[start:start + JUDGE_BATCH]
+        listing = "\n".join(f"{n}: " + " | ".join(videos[i]["title"][:80] for i in g[:3])
+                            for n, g in enumerate(batch, start=1))
+        prompt = (
+            f"{brief}\nGroups of trending video titles:\n{listing}\n\n"
+            "For each group: could this creator make a video on this subject in their own format?\n"
+            "Score 0-10. 10 = same kind of subject and same format as their past videos. "
+            "5 = related subject but a different format. 0 = unrelated. Formats they don't make "
+            "(for example hands-on experiments, DIY, vlogs, workouts, music, kids' activities) score 4 or less.\n"
+            'Return JSON: {"fits": {"<group number>": <score>}} with every group.'
+        )
+        try:
+            scores = chat_json(prompt, temperature=0.0, max_tokens=300, model=_research_model()).get("fits")
+        except LocalLLMError as e:
+            print(f"[ResearchAgent] Fit LLM unavailable — using topic similarity ({e})")
+            return None
+        for n, g in enumerate(batch, start=1):
+            try:
+                fits[tuple(g)] = min(max(float(scores[str(n)]) / 10, 0.0), 1.0)
+            except (KeyError, TypeError, ValueError):
+                pass                     # not scored: treated as no fit
+    return fits or None
 
 
 def build_trends(videos: list[dict], embeddings: np.ndarray, clusters: list[list[int]],
@@ -1036,7 +1166,8 @@ def build_trends(videos: list[dict], embeddings: np.ndarray, clusters: list[list
                  niche_share: float | None = None,
                  niche_acceleration: float | None = None,
                  require_measured: bool | None = None,
-                 min_fit: float | None = None) -> list[dict]:
+                 min_fit: float | None = None,
+                 judged_fit: dict[tuple, float] | None = None) -> list[dict]:
     """
     Turn clusters into ranked trend dicts using the trend definition.
     Clusters with creator_fit < MIN_CREATOR_FIT are dropped first (when the
@@ -1058,29 +1189,37 @@ def build_trends(videos: list[dict], embeddings: np.ndarray, clusters: list[list
     measured posts, "growing" uses measured_growth = cluster median
     acceleration ÷ niche_acceleration instead of the upload-rate estimate
     (growth_source "snapshot" vs "estimate").
+    judged_fit: judge_fit() scores; replace the cosine creator_fit and its gate.
     Summary numbers are medians so one viral post can't skew a cluster.
     """
     def channel_count(group: list[int]) -> int:
+        """Number of different channels in a group."""
         return len({videos[i]["channel_id"] for i in group if videos[i].get("channel_id")})
 
     has_topics = topic_embeddings is not None and len(topic_embeddings) > 0
 
     def centroid_fit(group: list[int]) -> float:
+        """How close a group is to the creator's nearest topic."""
         if not has_topics:
             return 0.0
         centroid = embeddings[group].mean(axis=0)
         centroid = centroid / (np.linalg.norm(centroid) or 1.0)
         return float(max(0.0, (topic_embeddings @ centroid).max()))
 
-    fit = {tuple(g): centroid_fit(g) for g in clusters}
-    min_fit = MIN_CREATOR_FIT if min_fit is None else min_fit
-    if has_topics:
+    if judged_fit is not None:
+        fit = {tuple(g): judged_fit.get(tuple(g), 0.0) for g in clusters}
+        min_fit = MIN_JUDGED_FIT
+    else:
+        fit = {tuple(g): centroid_fit(g) for g in clusters}
+        min_fit = MIN_CREATOR_FIT if min_fit is None else min_fit
+    if has_topics or judged_fit is not None:
         relevant = [g for g in clusters if fit[tuple(g)] >= min_fit]
         print(f"[ResearchAgent] Creator-fit gate (≥ {min_fit}): "
               f"{len(clusters)} → {len(relevant)} clusters")
         clusters = relevant
 
     def median_of(members: list[dict], key: str) -> float | None:
+        """Median of a field over the videos that have it."""
         known = [v[key] for v in members if v.get(key) is not None]
         return statistics.median(known) if known else None
 
@@ -1171,6 +1310,7 @@ def build_trends(videos: list[dict], embeddings: np.ndarray, clusters: list[list
 # ─── [6] Labeling ──────────────────────────────────────────────────────────────
 
 def _format_count(n: float) -> str:
+    """1500 → "1.5K"."""
     if n >= 1_000_000:
         return f"{n / 1_000_000:.1f}M"
     if n >= 1_000:
@@ -1221,7 +1361,7 @@ def _first_sentence(text: str, max_chars: int = 200) -> str:
     return first[:max_chars].rstrip()
 
 
-def label_trend(trend: dict, niche: str) -> dict:
+def label_trend(trend: dict, niche: str, brief: str = "") -> dict:
     """
     Ask the local LLM to name the cluster and suggest an angle.
 
@@ -1229,19 +1369,20 @@ def label_trend(trend: dict, niche: str) -> dict:
         LocalLLMError: caller switches to _fallback_label for this run.
     """
     titles = "\n".join(f"- {t}" for t in trend["titles"])
+    creator = brief.strip() or f"Creator niche: {niche}"
     platform = ("Instagram Reels" if trend.get("platform") == "instagram"
                 else "YouTube Shorts")
     prompt = (
         f"These {platform} are all trending around one topic:\n"
         f"{titles}\n\n"
-        f"Creator niche: {niche}\n\n"
+        f"{creator}\n\n"
         "1. topic: name the shared topic in 3-8 words (a clear topic, not a clickbait title).\n"
         "2. why_trending: one sentence on why viewers are drawn to it.\n"
-        "3. suggested_angle: one sentence on how this creator could cover it.\n"
+        "3. suggested_angle: one sentence on how this creator could cover it in their own format.\n"
         "Do not include any numbers or statistics.\n"
         'Return JSON: {"topic": "...", "why_trending": "...", "suggested_angle": "..."}'
     )
-    result = chat_json(prompt, temperature=0.3, max_tokens=250)
+    result = chat_json(prompt, temperature=0.3, max_tokens=250, model=_research_model() if brief else None)
     topic = str(result.get("topic", "")).strip()
     if not 3 <= len(topic) <= 100:
         raise LocalLLMError(f"Unusable topic label: {topic!r}")
@@ -1252,14 +1393,14 @@ def label_trend(trend: dict, niche: str) -> dict:
     }
 
 
-def label_trends(trends: list[dict], niche: str) -> None:
+def label_trends(trends: list[dict], niche: str, brief: str = "") -> None:
     """Label trends in place. Stops calling the LLM after the first failure."""
     llm_available = True
     for trend in trends:
         label = None
         if llm_available:
             try:
-                label = label_trend(trend, niche)
+                label = label_trend(trend, niche, brief)
             except LocalLLMError as e:
                 print(f"[ResearchAgent] Label LLM unavailable — using title fallback ({e})")
                 llm_available = False
@@ -1319,6 +1460,7 @@ def _apply_snapshots(videos: list[dict], niche: str, now: datetime, api_key: str
 def _collect_youtube(queries: list[str], now: datetime, api_key: str | None,
                      stats: dict, niche: str = "", languages: tuple[str, ...] = ("en",),
                      queries_ur: list[str] | None = None) -> tuple[list[dict] | None, str | None]:
+    """Collect recent videos from YouTube → (videos, error)."""
     api_key = api_key if api_key is not None else os.getenv("YOUTUBE_API_KEY", "")
     if not api_key:
         return None, "YOUTUBE_API_KEY not set"
@@ -1330,9 +1472,13 @@ def _collect_youtube(queries: list[str], now: datetime, api_key: str | None,
             videos = collect_videos(queries, api_key, now)
         if SNAPSHOTS and videos:
             _apply_snapshots(videos, niche, now, api_key, stats)
+    except requests.HTTPError as e:
+        status = e.response.status_code if e.response is not None else 0
+        # The message contains the request URL; never show the API key in it
+        return None, f"YouTube API error (HTTP {status}): {e}".replace(api_key, "***")
     except requests.RequestException as e:
-        status = getattr(getattr(e, "response", None), "status_code", 0)
-        return None, f"YouTube API error (HTTP {status}): {e}"
+        print(f"[ResearchAgent] YouTube unreachable: {type(e).__name__}")
+        return None, "Can't reach YouTube. Check this computer's internet connection and try again."
     finally:
         stats["api_cost"] = f"{YOUTUBE_QUOTA_USED['units']} YouTube quota units"
     return videos, None
@@ -1340,6 +1486,7 @@ def _collect_youtube(queries: list[str], now: datetime, api_key: str | None,
 
 def _collect_instagram(queries: list[str], niche: str, now: datetime, ig_config: dict | None,
                        stats: dict) -> tuple[list[dict] | None, str | None]:
+    """Collect recent reels from Instagram → (videos, error)."""
     from pipeline.agents import instagram_source as ig   # lazy: only V2 needs it
     config = ig_config if ig_config is not None else ig.config_from_env()
     missing = ig.missing_config(config)
@@ -1397,6 +1544,7 @@ def run_research(profile: dict, niche: str, top_k: int = TOP_K_TRENDS,
     print(f"[ResearchAgent] Source: {source} | Queries: {queries}")
 
     def fail(error: str, reached_api: bool = False) -> dict:
+        """The result when research could not finish."""
         return {"trends": [], "queries": queries, "error": error, "stats": stats,
                 "source": SOURCE_NAMES.get(source, "none") if reached_api else "none"}
 
@@ -1429,6 +1577,8 @@ def run_research(profile: dict, niche: str, top_k: int = TOP_K_TRENDS,
 
     niche_share = recent_share([v for v in videos if v.get("channel_id")])
     stats["niche_recent_share"] = round(niche_share, 3)
+    judged_fit = judge_fit(videos, clusters, profile, niche)
+    stats["fit_source"] = "topics" if judged_fit is None else "llm"
     all_trends = build_trends(videos, embeddings, clusters,
                               _profile_embedding(profile, niche, multilingual),
                               niche_share=niche_share,
@@ -1436,14 +1586,14 @@ def run_research(profile: dict, niche: str, top_k: int = TOP_K_TRENDS,
                               # only YouTube keeps snapshots; V2 has no measured growth
                               require_measured=REQUIRE_MEASURED_GROWTH and source == "youtube"
                               and SNAPSHOTS,
-                              min_fit=min_fit)
+                              min_fit=min_fit, judged_fit=judged_fit)
     stats["trend_types"] = {t: sum(1 for x in all_trends if x["trend_type"] == t)
                             for t in TYPE_RANK}
     trends = all_trends[:top_k]
     if not trends:
         return fail(f"No multi-creator cluster matched the creator's topics "
-                    f"(creator_fit < {min_fit})", reached_api=True)
-    label_trends(trends, niche)
+                    f"(creator_fit < {min_fit if judged_fit is None else MIN_JUDGED_FIT})", reached_api=True)
+    label_trends(trends, niche, _creator_brief(profile, niche))
     if WEB_CHECK:
         add_web_checks(trends, now)
         stats["web_confirmed"] = sum(1 for t in trends if t["web_check"]["passes"])

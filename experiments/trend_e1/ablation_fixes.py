@@ -40,9 +40,11 @@ SETTINGS = {
 
 
 def memoise(fn):
+    """Remember a fetch function's answers, so every setting sees the same data."""
     seen: dict = {}
 
     def wrapper(ids, *args):
+        """Fetch once per list of ids; return copies after that."""
         key = tuple(ids)
         if key not in seen:
             seen[key] = fn(ids, *args)
@@ -52,6 +54,7 @@ def memoise(fn):
 
 
 def main() -> None:
+    """Command line entry point."""
     p = argparse.ArgumentParser()
     p.add_argument("--queries-from", required=True)
     p.add_argument("--niches", nargs="+", default=None)

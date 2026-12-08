@@ -23,6 +23,7 @@ SCENE_WORDS = ["discipline", "habits", "focus", "patience", "consistency", "prog
 
 def _scenes(hook="Stop waiting for motivation. It is not coming.", words_per_scene=14,
             n=5, caption="Discipline beats motivation"):
+    """A fake script as the LLM returns it."""
     # each scene uses its own word, so scenes never count as repeats
     scenes = [{"timecode": f"0:{i * 6:02d}-0:{(i + 1) * 6:02d}", "clip_idea": "Talking head",
                "caption": caption,
@@ -32,6 +33,7 @@ def _scenes(hook="Stop waiting for motivation. It is not coming.", words_per_sce
 
 
 def _script(**kwargs) -> ScriptOutput:
+    """A parsed fake script."""
     return sa._parse_script_response(_scenes(**kwargs), 1, "Contrarian")
 
 
@@ -48,6 +50,7 @@ def judge(answers):
 
 @pytest.fixture(autouse=True)
 def fresh_judge_calibration():
+    """Forget the judge calibration before and after each test."""
     sa._judge_reliability.clear()
     yield
     sa._judge_reliability.clear()
@@ -75,11 +78,13 @@ class FakeLLM:
 
 @pytest.fixture
 def baseline():
+    """The creator's measured style."""
     return sa.build_style_baseline([{"transcript": TRANSCRIPT}], {"speech_rate_wpm": 150})
 
 
 @pytest.fixture
 def context(sample_creator_profile, baseline):
+    """Creator context for the Scripting Agent."""
     examples = [{"topic": "Discipline", "hook_type": "Contrarian", "hook_text": "",
                  "key_phrases": [], "transcript": TRANSCRIPT}]
     return {"profile": sample_creator_profile, "examples": examples, "retrieval_pool": examples,
@@ -89,6 +94,7 @@ def context(sample_creator_profile, baseline):
 # ── [1] Context ────────────────────────────────────────────────────────────────
 
 def test_style_features():
+    """Style features."""
     f = sa.style_features("You can do this. Are you ready? Go.")
     assert f["avg_sentence_words"] == pytest.approx(8 / 3)
     assert f["you_ratio"] == pytest.approx(2 / 8)
@@ -96,6 +102,7 @@ def test_style_features():
 
 
 def test_baseline_without_transcripts_or_audio_uses_defaults():
+    """Baseline without transcripts or audio uses defaults."""
     b = sa.build_style_baseline([], {})
     assert b["measured_style"] is False
     assert b["wpm"] == sa.DEFAULT_WPM and b["wpm_source"] == "default"
@@ -103,6 +110,7 @@ def test_baseline_without_transcripts_or_audio_uses_defaults():
 
 
 def test_baseline_uses_module2_speech_rate(baseline):
+    """Baseline uses module2 speech rate."""
     b = sa.build_style_baseline([], {"speech_rate_wpm": 141.5})
     assert b["wpm"] == 142 and b["wpm_source"] == "module2_audio"
     assert b["word_budget"] == 71
@@ -110,6 +118,7 @@ def test_baseline_uses_module2_speech_rate(baseline):
 
 
 def test_load_multimodal_stats_reads_string_payloads(tmp_path, monkeypatch):
+    """Load multimodal stats reads string payloads."""
     snapshot = tmp_path / "snap.json"
     snapshot.write_text(json.dumps({"points": [
         {"payload": {"speech_rate_wpm": "141.5", "talking_head_pct": "0.84", "avg_shot_duration": "1.5"}},
@@ -122,6 +131,7 @@ def test_load_multimodal_stats_reads_string_payloads(tmp_path, monkeypatch):
 
 
 def test_load_creator_examples_without_chromadb(tmp_path, monkeypatch):
+    """Load creator examples without chromadb."""
     monkeypatch.setattr(sa, "CHROMA_PERSIST_DIR", tmp_path / "missing")
     assert sa.load_creator_examples() == []
 
@@ -129,6 +139,7 @@ def test_load_creator_examples_without_chromadb(tmp_path, monkeypatch):
 # ── [2] Retrieval ──────────────────────────────────────────────────────────────
 
 def test_retrieve_examples_picks_most_similar(monkeypatch):
+    """Retrieve examples picks most similar."""
     examples = [{"topic": t, "transcript": t} for t in ("phones", "discipline", "cooking", "habits")]
     vectors = {"phones": [0, 1, 0], "discipline": [1, 0, 0], "cooking": [0, 0, 1],
                "habits": [0.8, 0.2, 0], "morning discipline": [1, 0, 0]}
@@ -146,7 +157,8 @@ def test_retrieve_examples_picks_most_similar(monkeypatch):
 
 
 def test_prepare_context_searches_translated_transcripts(monkeypatch):
-    words = " ".join(["word"] * 30)
+    """Prepare context searches translated transcripts."""
+    words = " ".join(f"word{chr(97 + i % 26)}{i // 26}" for i in range(30))
     rows = [{"topic": "a", "transcript": words, "language": "en"},
             {"topic": "b", "transcript": words, "language": "hi"},
             {"topic": "c", "transcript": "too short", "language": "en"}]
@@ -160,6 +172,7 @@ def test_prepare_context_searches_translated_transcripts(monkeypatch):
 # ── [3] Prompting + generation ─────────────────────────────────────────────────
 
 def test_parse_script_response_defaults_and_drops_empty_scenes():
+    """Parse script response defaults and drops empty scenes."""
     raw = {"scenes": [{"voiceover": "Hook line."}, {"voiceover": "  "}, {"voiceover": "..."}, "junk", {"voiceover": "Two."}]}
     script = sa._parse_script_response(raw, 2, "Bold Claim")
     assert script.script_id == 2 and script.hook_type == "Bold Claim"
@@ -168,6 +181,7 @@ def test_parse_script_response_defaults_and_drops_empty_scenes():
 
 
 def test_prompts_only_give_creator_context_beyond_baseline(context):
+    """Prompts only give creator context beyond baseline."""
     trend = {"suggested_angle": "Share a personal story.",
              "evidence": [{"title": "Stop comparing yourself"}]}
     args = ("Comparison", "Contrarian", "Hook → Explanation", context["profile"],
@@ -186,11 +200,13 @@ def test_prompts_only_give_creator_context_beyond_baseline(context):
 
 
 def test_voiceover_hashtags_and_emoji_are_stripped():
+    """Voiceover hashtags and emoji are stripped."""
     raw = {"scenes": [{"voiceover": "Live fully today 🌍#life #fyp"}]}
     assert sa._parse_script_response(raw).scenes[0].voiceover == "Live fully today"
 
 
 def test_skeleton_word_targets_use_creator_wpm(context):
+    """Skeleton word targets use creator WPM."""
     slow_creator = {**context["baseline"], "wpm": 100}
     args = ("T", "Contrarian", "S", context["profile"], slow_creator, [])
     no_history = sa.build_prompt("no_history", *args)
@@ -202,12 +218,14 @@ def test_skeleton_word_targets_use_creator_wpm(context):
 
 
 def test_regen_prompt_contains_draft_and_feedback(context):
+    """Regen prompt contains draft and feedback."""
     prompt = sa.build_prompt("full_pipeline", "T", "Contrarian", "S", context["profile"],
                              context["baseline"], [], None, ["Cut about 40 words."], _script())
     assert "YOUR PREVIOUS DRAFT" in prompt and "- Cut about 40 words." in prompt
 
 
 def test_generate_script_repairs_once(monkeypatch):
+    """Generate script repairs once."""
     fake = FakeLLM([{"scenes": [{"voiceover": "only one"}]}, _scenes()])
     monkeypatch.setattr(sa, "chat_json", fake)
     script = sa.generate_script("prompt", 1, "Contrarian")
@@ -216,6 +234,7 @@ def test_generate_script_repairs_once(monkeypatch):
 
 
 def test_generate_script_gives_up_after_two_bad_answers(monkeypatch):
+    """Generate script gives up after two bad answers."""
     monkeypatch.setattr(sa, "chat_json", FakeLLM([{"scenes": []}]))
     with pytest.raises(LocalLLMError):
         sa.generate_script("prompt", 1, "Contrarian")
@@ -224,6 +243,7 @@ def test_generate_script_gives_up_after_two_bad_answers(monkeypatch):
 # ── [4] Evaluation ─────────────────────────────────────────────────────────────
 
 def test_timing_score_and_feedback():
+    """Timing score and feedback."""
     assert sa.score_timing(75, 75, 150) == (10.0, [])
     score, feedback = sa.score_timing(120, 75, 150)
     assert score == 0.0 and "Cut about 45 words" in feedback[0]
@@ -232,10 +252,12 @@ def test_timing_score_and_feedback():
 
 
 def test_structure_perfect_script():
+    """Structure perfect script."""
     assert sa.score_structure(_script()) == (10.0, [])
 
 
 def test_structure_flags_each_problem():
+    """Structure flags each problem."""
     script = _script(hook=" ".join(["word"] * 20) + ".", n=4,
                      caption="this caption is far too long for the screen")
     score, feedback = sa.score_structure(script)
@@ -246,6 +268,7 @@ def test_structure_flags_each_problem():
 
 
 def test_structure_rejects_one_word_scene():
+    """Structure rejects one word scene."""
     script = _script()
     script.scenes[1] = SceneOutput(timecode="0:06-0:12", clip_idea="", caption="ok", voiceover="Contrarian")
     score, feedback = sa.score_structure(script)
@@ -253,6 +276,7 @@ def test_structure_rejects_one_word_scene():
 
 
 def test_structure_rejects_bad_timecodes():
+    """Structure rejects bad timecodes."""
     script = _script()
     script.scenes[2] = SceneOutput(timecode="soon", clip_idea="", caption="ok", voiceover="x.")
     _, feedback = sa.score_structure(script)
@@ -260,22 +284,26 @@ def test_structure_rejects_bad_timecodes():
 
 
 def test_style_not_measured_without_transcripts():
+    """Style not measured without transcripts."""
     score, feedback, _ = sa.score_style("Any text.", sa.build_style_baseline([], {}))
     assert score is None and feedback == []
 
 
 def test_style_matches_creator_own_words(baseline):
+    """Style matches creator own words."""
     score, feedback, _ = sa.score_style(TRANSCRIPT, baseline)
     assert score == 10.0 and feedback == []
 
 
 def test_style_feedback_for_long_sentences(baseline):
+    """Style feedback for long sentences."""
     long = " ".join(["discipline"] * 30) + ". " + " ".join(["habits"] * 30) + "."
     score, feedback, _ = sa.score_style(long, baseline)
     assert score < 7 and any("shorter sentences" in f for f in feedback)
 
 
 def test_hook_judge_rubric(monkeypatch):
+    """Hook judge rubric."""
     monkeypatch.setattr(sa, "chat_json", judge({
         "q1": "yes", "q2": "mostly", "q3": "partly", "q4": "slightly", "q5": "no", "q6": "YES",
         "improve": "Be more specific."}))
@@ -285,11 +313,13 @@ def test_hook_judge_rubric(monkeypatch):
 
 
 def test_hook_judge_invalid_answer_is_none(monkeypatch):
+    """Hook judge invalid answer is none."""
     monkeypatch.setattr(sa, "chat_json", judge({"q1": "maybe"}))
     assert sa.judge_hook("Everyone says rest. They are wrong.", "Contrarian", "Topic") == (None, [])
 
 
 def test_one_word_hook_scores_zero_without_asking_judge(monkeypatch):
+    """One word hook scores zero without asking judge."""
     def judge_should_not_run(*a, **k):
         raise AssertionError("judge called")
     monkeypatch.setattr(sa, "chat_json", judge_should_not_run)
@@ -298,11 +328,13 @@ def test_one_word_hook_scores_zero_without_asking_judge(monkeypatch):
 
 
 def test_judge_placeholder_echo_is_not_feedback(monkeypatch):
+    """Judge placeholder echo is not feedback."""
     monkeypatch.setattr(sa, "chat_json", judge({**JUDGE_ALL_NO, "improve": "one sentence on how to improve"}))
     assert sa.judge_hook("Everyone says rest. They are wrong.", "Contrarian", "T")[1] == []
 
 
 def test_judge_that_praises_control_hook_is_ignored(monkeypatch):
+    """Judge that praises control hook is ignored."""
     calls = {"n": 0}
 
     def flatterer(prompt, **kwargs):
@@ -315,6 +347,7 @@ def test_judge_that_praises_control_hook_is_ignored(monkeypatch):
 
 
 def test_copied_phrases_detects_verbatim_runs():
+    """Copied phrases detects verbatim runs."""
     past = ["You're comparing your level one to someone's level 100. Start slow."]
     script_text = "Listen. You're comparing your level one to someone's level 100 today."
     assert sa.copied_phrases(script_text, past)
@@ -322,6 +355,7 @@ def test_copied_phrases_detects_verbatim_runs():
 
 
 def test_structure_flags_copying_and_repeats():
+    """Structure flags copying and repeats."""
     script = _script()
     pasted = "You're comparing your level one to someone's level 100. Start slow, stay consistent."
     for i in (2, 3):
@@ -335,6 +369,7 @@ def test_structure_flags_copying_and_repeats():
 
 
 def test_style_ignores_the_hook(monkeypatch, baseline):
+    """Style ignores the hook."""
     monkeypatch.setattr(sa, "chat_json", judge(JUDGE_ALL_YES))
     seen = {}
     monkeypatch.setattr(sa, "score_style", lambda text, b: seen.setdefault("text", text) and (8.0, [], {}))
@@ -344,6 +379,7 @@ def test_style_ignores_the_hook(monkeypatch, baseline):
 
 
 def test_voice_targets_only_with_creator_context(context):
+    """Voice targets only with creator context."""
     args = ("T", "Contrarian", "S", context["profile"], context["baseline"], context["examples"])
     assert "VOICE TARGETS" not in sa.build_prompt("no_history", *args)
     retrieval = sa.build_prompt("retrieval_only", *args)
@@ -352,6 +388,7 @@ def test_voice_targets_only_with_creator_context(context):
 
 
 def test_evaluate_overall_skips_unmeasured(monkeypatch):
+    """Evaluate overall skips unmeasured."""
     monkeypatch.setattr(sa, "chat_json", judge(JUDGE_ALL_YES))
     scores = sa.evaluate_script(_script(), sa.build_style_baseline([], {}), "T")
     assert scores["style_match"] is None
@@ -361,10 +398,12 @@ def test_evaluate_overall_skips_unmeasured(monkeypatch):
 # ── [5] Modes ──────────────────────────────────────────────────────────────────
 
 def _style_is_fine(monkeypatch):
+    """Make every script pass the style score."""
     monkeypatch.setattr(sa, "score_style", lambda text, baseline: (8.0, [], {}))
 
 
 def test_full_pipeline_rewrites_and_keeps_best(monkeypatch, context):
+    """Full pipeline rewrites and keeps best."""
     _style_is_fine(monkeypatch)   # this test is about timing/copying, not style
     too_long = _scenes(words_per_scene=40)
     good = _scenes()
@@ -379,6 +418,7 @@ def test_full_pipeline_rewrites_and_keeps_best(monkeypatch, context):
 
 
 def test_copied_script_is_rewritten_even_with_good_score(monkeypatch, context):
+    """Copied script is rewritten even with good score."""
     _style_is_fine(monkeypatch)   # this test is about timing/copying, not style
     copied = _scenes()
     copied["scenes"][2]["voiceover"] = TRANSCRIPT          # pasted from the creator's past video
@@ -392,6 +432,7 @@ def test_copied_script_is_rewritten_even_with_good_score(monkeypatch, context):
 
 
 def test_one_bad_metric_triggers_rewrite_despite_good_average(monkeypatch, context):
+    """One bad metric triggers rewrite despite good average."""
     # timing, structure and hook are perfect; only style is far off on the first draft
     drafts = iter([1.0, 9.0])
     monkeypatch.setattr(sa, "score_style", lambda text, baseline: (next(drafts), ["Use shorter sentences."], {}))
@@ -403,6 +444,7 @@ def test_one_bad_metric_triggers_rewrite_despite_good_average(monkeypatch, conte
 
 
 def test_full_pipeline_stops_after_max_rewrites(monkeypatch, context):
+    """Full pipeline stops after max rewrites."""
     monkeypatch.setattr(sa, "chat_json", FakeLLM([_scenes(words_per_scene=40)]))
     _, meta = sa.run_mode("full_pipeline", "T", context, context["examples"], "Contrarian")
     assert len(meta["all_scores"]) == 1 + sa.MAX_REGEN_ATTEMPTS
@@ -410,6 +452,7 @@ def test_full_pipeline_stops_after_max_rewrites(monkeypatch, context):
 
 @pytest.mark.parametrize("mode", ["no_history", "retrieval_only"])
 def test_ablation_modes_are_scored_but_not_rewritten(monkeypatch, context, mode):
+    """Ablation modes are scored but not rewritten."""
     fake = FakeLLM([_scenes(words_per_scene=40)])
     monkeypatch.setattr(sa, "chat_json", fake)
     _, meta = sa.run_mode(mode, "T", context, context["examples"], "Contrarian")
@@ -419,11 +462,13 @@ def test_ablation_modes_are_scored_but_not_rewritten(monkeypatch, context, mode)
 
 
 def test_variant_hooks_dedupes_and_tops_up():
+    """Variant hooks dedupes and tops up."""
     assert sa.variant_hooks({"signature_hooks": ["Contrarian", "Bold Claim"]}) == \
         ["Contrarian", "Bold Claim", "Curiosity Gap"]
 
 
 def test_unknown_signature_hooks_are_ignored():
+    """Unknown signature hooks are ignored."""
     profile = {"signature_hooks": ["Listen! Université Chandu, VN", "curiosity gap"]}
     assert sa.variant_hooks(profile) == ["Curiosity Gap", "Bold Claim", "Contrarian"]
     assert sa._extract_style_params(profile)["hook_type"] == "Curiosity Gap"
@@ -431,7 +476,8 @@ def test_unknown_signature_hooks_are_ignored():
 
 
 def test_generate_variants_skips_failed_variant(monkeypatch, context):
-    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None, topic=None: context)
+    """Generate variants skips failed variant."""
+    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None: context)
     calls = {"n": 0}
 
     def flaky(prompt, **kwargs):
@@ -449,26 +495,30 @@ def test_generate_variants_skips_failed_variant(monkeypatch, context):
 
 
 def test_generate_variants_raises_when_all_fail(monkeypatch, context):
-    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None, topic=None: context)
+    """Generate variants raises when all fail."""
+    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None: context)
     monkeypatch.setattr(sa, "chat_json", FakeLLM([LocalLLMError("offline")]))
     with pytest.raises(LocalLLMError):
         sa.generate_variants("Discipline")
 
 
 def test_node_requires_topic():
+    """Node requires topic."""
     out = sa.scripting_agent({"research_output": {}})
     assert out["scripting_output"] is None and "No topic" in out["scripting_error"]
 
 
 def test_node_reports_llm_failure_without_crashing(monkeypatch, context):
-    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None, topic=None: context)
+    """Node reports LLM failure without crashing."""
+    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None: context)
     monkeypatch.setattr(sa, "chat_json", FakeLLM([LocalLLMError("offline")]))
     out = sa.scripting_agent({"research_output": {"topic": "Discipline"}})
     assert out["scripting_output"] is None and "offline" in out["scripting_error"]
 
 
 def test_node_returns_variants_and_best_final(monkeypatch, context):
-    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None, topic=None: context)
+    """Node returns variants and best final."""
+    monkeypatch.setattr(sa, "prepare_context", lambda profile=None, paths=None: context)
     monkeypatch.setattr(sa, "chat_json", FakeLLM([_scenes()]))
     out = sa.scripting_agent({"research_output": {"topic": "Discipline"}})
     assert len(out["scripting_output"].scripts) == 3
@@ -485,11 +535,13 @@ def test_node_returns_variants_and_best_final(monkeypatch, context):
     (None, 0.95, True),    # English creator: no measured mix, not gated
 ])
 def test_language_gate_follows_the_creator(creator, script, ok):
+    """Language gate follows the creator."""
     from pipeline.agents.scripting_agent import language_ok
     assert language_ok({"english_ratio": script}, {"english_ratio": creator}) is ok
 
 
 def test_language_reminder_uses_the_creators_mix():
+    """Language reminder uses the creators mix."""
     from pipeline.agents.scripting_agent import _language_reminder
     assert "about 8% English" in _language_reminder({"reels": 5, "english_ratio": 0.08})
     assert "mostly English" in _language_reminder({"reels": 5, "english_ratio": 0.7})

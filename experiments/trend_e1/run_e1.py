@@ -44,6 +44,7 @@ LABELS = ("trend", "not_trend")
 
 
 def load_niches(path: Path, only: list[str] | None) -> list[dict]:
+    """Read the niches to test, with their creator profiles."""
     niches = json.loads(path.read_text(encoding="utf-8"))["niches"]
     for n in niches:
         if "profile_path" in n:
@@ -61,6 +62,7 @@ def previous_queries(niche: str, date: str) -> list[str] | None:
 
 def run_one(version: str, niche: dict, now: datetime, top_k: int,
             queries: list[str] | None = None) -> dict:
+    """Run one version for one niche."""
     profile = niche["profile"]
     niche_text = profile.get("creator_niche", niche["name"])
     ig_config = None
@@ -80,20 +82,24 @@ def run_one(version: str, niche: dict, now: datetime, top_k: int,
 # ─── Summary ───────────────────────────────────────────────────────────────────
 
 def _tick(ok: bool) -> str:
+    """✓ or ✗."""
     return "✓" if ok else "✗"
 
 
 def _fmt(x, nd=2):
+    """A rounded number ("–" if missing)."""
     return "–" if x is None else f"{x:.{nd}f}"
 
 
 def _growth_cell(t: dict) -> str:
+    """Growth for the table, marked as measured or estimated."""
     if t.get("growth_source") == "snapshot":
         return f"{_fmt(t['measured_growth'])} (measured)"
     return f"{_fmt(t['relative_growth'])} (estimate)"
 
 
 def summary_markdown(runs: list[dict], date: str) -> str:
+    """The results as a Markdown report."""
     out = [f"# Trend E1 — YouTube (V1) vs Instagram (V2) — {date}", "",
            "Same Research Agent for both; only the data source differs. "
            "Checks: **O**verperforms · **G**rowing · **S**preading · **R**ecent.", ""]
@@ -161,6 +167,7 @@ def summary_markdown(runs: list[dict], date: str) -> str:
 
 
 def write_labels(runs: list[dict], path: Path) -> None:
+    """Write the sheet where a person labels each topic."""
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["version", "niche", "rank", "topic", "trend_type", "growth_source", "creators",
@@ -189,6 +196,7 @@ def score_labels(path: Path) -> str:
             by_type[(row["version"], row["trend_type"])].append(label)
 
     def precision(labels: list[str]) -> str:
+        """Share of topics labelled as a real trend."""
         return f"{sum(lab == 'trend' for lab in labels) / len(labels):.2f} ({len(labels)} labelled)"
 
     out = [f"## Hand-label precision ({path.name})", "",
@@ -206,6 +214,7 @@ def score_labels(path: Path) -> str:
 # ─── Main ──────────────────────────────────────────────────────────────────────
 
 def main() -> None:
+    """Command line entry point."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--versions", nargs="+", default=["youtube", "instagram"], choices=list(VERSION_NAMES))
     parser.add_argument("--niches", nargs="+", default=None)

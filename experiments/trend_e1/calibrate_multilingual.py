@@ -38,6 +38,7 @@ DISTANCES = [round(x, 2) for x in np.arange(0.30, 0.71, 0.02)]
 
 
 def fits(embeddings: np.ndarray, clusters: list[list[int]], topics: np.ndarray) -> list[float]:
+    """How close each cluster is to the creator's topics."""
     out = []
     for g in clusters:
         if len(g) < ra.MIN_WEAK_CLUSTER_SIZE:
@@ -49,6 +50,7 @@ def fits(embeddings: np.ndarray, clusters: list[list[int]], topics: np.ndarray) 
 
 
 def main() -> None:
+    """Command line entry point."""
     ra.CHANNEL_BASELINE = False
     ra.SNAPSHOTS = False
     now = datetime.now(timezone.utc)

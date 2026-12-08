@@ -34,6 +34,11 @@ Flow:
   [5] Regenerate  full_pipeline only: if overall < 7, any metric < 5, or the script copies /
                   repeats content, rewrite with the measured problems as
                   feedback (max 2 rewrites); keep the best original script.
+  [6] Facts       product path only: the content graph (pipeline/graph.py) runs the
+                  Fact Agent first and passes its sourced facts in; the finished
+                  script is checked against them; lines without a source are
+                  rewritten (pipeline/agents/fact_agent.py). The
+                  ablation runs without facts, so its results stay comparable.
 
 Three modes (ablation study — FYP research contribution):
   no_history      topic + trend context + hook/structure only
@@ -72,6 +77,7 @@ from pipeline.embeddings import embed_for_retrieval  # noqa: E402
 from pipeline.creator_paths import CreatorPaths  # noqa: E402
 from pipeline import urdu_style  # noqa: E402
 from pipeline import safety  # noqa: E402
+from pipeline.agents import fact_agent  # noqa: E402
 
 # ─── Configuration ─────────────────────────────────────────────────────────────
 CHROMA_PERSIST_DIR = ROOT / "module1_style_extraction" / "chroma_db"
@@ -109,10 +115,6 @@ STYLE_LANGUAGE = "en"        # only transcripts spoken in this language define t
 MIN_TRANSCRIPT_WORDS = 20    # shorter transcripts (e.g. a 3-word music video) show no style
 MIN_BASELINE_WORDS = 150     # fewer words in total → style_match is low confidence
 EXAMPLE_MAX_CHARS = 900      # per transcript in the prompt (small-model context)
-# Facts from Wikipedia (web_search.wiki_facts) in the prompt, so the small local
-# model does not invent them (e.g. wrong cricket ball types). Off by default so
-# the scripting ablation stays comparable; SCRIPT_FACT_LOOKUP=1 in .env turns it on.
-FACT_LOOKUP = os.getenv("SCRIPT_FACT_LOOKUP", "0").strip().lower() not in ("", "0", "false", "no")
 
 GEN_TEMPERATURE = 0.7
 GEN_MAX_TOKENS = 1200
@@ -147,6 +149,7 @@ def _load_creator_profile(paths: CreatorPaths | None = None) -> dict:
 
 
 def _json_list(value: Any) -> list:
+    """A list, or a list stored as JSON text ([] if neither)."""
     if isinstance(value, list):
         return value
     try:
@@ -194,6 +197,16 @@ def load_creator_examples(paths: CreatorPaths | None = None) -> list[dict]:
     return examples
 
 
+def load_video_topics(paths: CreatorPaths) -> list[str]:
+    """What each past video is about (Module 1), including videos without speech."""
+    if not paths.chroma_db.exists():
+        return []
+    import chromadb
+    client = chromadb.PersistentClient(path=str(paths.chroma_db))
+    metadatas = client.get_collection(COLLECTION_NAME).get(include=["metadatas"])["metadatas"]
+    return list(dict.fromkeys(t for m in metadatas or [] if (t := str((m or {}).get("topic") or "").strip())))
+
+
 def load_multimodal_stats(paths: CreatorPaths | None = None) -> dict:
     """Median speech rate and visual style across Module 2's analysed videos."""
     snapshot = paths.qdrant_snapshot if paths else QDRANT_SNAPSHOT_PATH
@@ -206,6 +219,7 @@ def load_multimodal_stats(paths: CreatorPaths | None = None) -> dict:
         return {}
 
     def median_of(key: str) -> float | None:
+        """Median of a measurement over the creator's videos."""
         values = []
         for p in payloads:
             try:
@@ -219,10 +233,12 @@ def load_multimodal_stats(paths: CreatorPaths | None = None) -> dict:
 
 
 def _words(text: str) -> list[str]:
+    """The words of a text."""
     return re.findall(r"[A-Za-z0-9']+", text)
 
 
 def _sentences(text: str) -> list[str]:
+    """The sentences of a text."""
     return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if _words(s)]
 
 
@@ -289,6 +305,12 @@ def build_style_baseline(examples: list[dict], multimodal: dict) -> dict:
     return baseline
 
 
+def is_transcription_loop(text: str) -> bool:
+    """Whisper invents text for videos without speech, often one sentence over and over."""
+    grams = list(zip(*(_words(text)[i:] for i in range(4))))
+    return len(grams) >= MIN_TRANSCRIPT_WORDS and len(set(grams)) / len(grams) < 0.5
+
+
 def usable_for_style(example: dict) -> bool:
     """
     A transcript represents the creator's own phrasing if it is their Roman
@@ -304,13 +326,11 @@ def usable_for_style(example: dict) -> bool:
             and (not language or language == STYLE_LANGUAGE))
 
 
-def prepare_context(profile: dict | None = None, paths: CreatorPaths | None = None,
-                    topic: str | None = None) -> dict:
+def prepare_context(profile: dict | None = None, paths: CreatorPaths | None = None) -> dict:
     """Load everything the scripting modes need, once per request (from `paths`, the
-    creator's workspace, or the single-creator layout when None).
-    With FACT_LOOKUP and a topic, also Wikipedia facts for that topic."""
+    creator's workspace, or the single-creator layout when None)."""
     profile = profile or _load_creator_profile(paths)
-    all_examples = load_creator_examples(paths)
+    all_examples = [e for e in load_creator_examples(paths) if not is_transcription_loop(e["transcript"])]
     examples = [e for e in all_examples if usable_for_style(e)]
     # Retrieval searches every transcript long enough to carry a topic, whatever
     # language was spoken: Module 1 stores English text for all of them (Whisper
@@ -325,14 +345,8 @@ def prepare_context(profile: dict | None = None, paths: CreatorPaths | None = No
           f"{len(retrieval_pool)} searchable for examples, "
           f"{baseline['baseline_words']} words{' — LOW CONFIDENCE' if baseline['low_confidence'] else ''}, "
           f"{baseline['wpm']} wpm ({baseline['wpm_source']}), budget {baseline['word_budget']} words")
-    facts = []
-    if FACT_LOOKUP and topic:
-        from pipeline.agents.web_search import wiki_facts
-        facts = wiki_facts(topic)
-        print(f"[ScriptingAgent] Fact lookup: {len(facts)} sentences from "
-              f"{sorted({f['source'] for f in facts}) or 'nothing found'}")
     return {"profile": profile, "examples": examples, "retrieval_pool": retrieval_pool,
-            "baseline": baseline, "facts": facts}
+            "baseline": baseline}
 
 
 # ─── [2] Retrieval ─────────────────────────────────────────────────────────────
@@ -386,6 +400,7 @@ def _extract_style_params(creator_profile: dict) -> dict:
 
 
 def _trend_context(trend: dict | None) -> str:
+    """Prompt text: why the topic is trending, with evidence."""
     if not trend:
         return ""
     lines = []
@@ -399,18 +414,8 @@ def _trend_context(trend: dict | None) -> str:
     return "TREND CONTEXT:\n" + "\n".join(lines) + "\n\n" if lines else ""
 
 
-def _facts_context(facts: list[dict] | None) -> str:
-    """Looked-up facts, with the rule that is the point of looking them up."""
-    if not facts:
-        return ""
-    lines = "\n".join(f"- {f['text']}" for f in facts)
-    sources = ", ".join(dict.fromkeys(f["source"] for f in facts))
-    return ("FACTS (from Wikipedia: " + sources + "). Any fact, number or name you state must come "
-            "from this list. If a point you want is not here, say it in general words instead "
-            "of inventing details:\n" + lines + "\n\n")
-
-
 def _hook_instruction(hook_type: str) -> str:
+    """Prompt text: how to write this type of hook."""
     guide = HOOK_GUIDE.get(hook_type.lower())
     how = f" ({guide})" if guide else ""
     return (f"HOOK: scene 1 is a {hook_type} hook{how}. Write the actual opening sentence — "
@@ -436,6 +441,7 @@ def _style_targets(baseline: dict) -> str:
 
 
 def _creator_context(profile: dict, baseline: dict, examples: list[dict]) -> str:
+    """Prompt text: the creator's profile, length and example transcripts."""
     parts = [f"CREATOR PROFILE:\n{_format_creator_profile(profile)}",
              f"LENGTH: about {baseline['word_budget']} spoken words in total "
              f"(this creator speaks ~{baseline['wpm']} words per minute; 30 seconds)."]
@@ -510,19 +516,18 @@ def _output_spec(wpm: int, opener: str = "", card: dict | None = None) -> str:
 def build_prompt(mode: str, topic: str, hook_type: str, structure: str, profile: dict,
                  baseline: dict, examples: list[dict], trend: dict | None = None,
                  feedback: list[str] | None = None, previous: ScriptOutput | None = None,
-                 facts: list[dict] | None = None) -> str:
-    """Prompt for one generation. Only non-baseline modes see creator context;
-    every mode sees the facts (topic knowledge, not creator history)."""
+                 facts: dict | None = None) -> str:
+    """Prompt for one generation. Only non-baseline modes see creator context."""
     prompt = (
         "You write 30-second short-form video scripts (YouTube Shorts / Reels).\n\n"
         f"TOPIC: {topic}\n"
         + _hook_instruction(hook_type)
         + f"STRUCTURE: {structure}\n\n"
         + _trend_context(trend)
-        + _facts_context(facts)
     )
     if mode != "no_history":
         prompt += _creator_context(profile, baseline, examples)
+    prompt += fact_agent.facts_prompt(facts)
     if feedback and previous is not None:
         draft = "\n".join(f"{s.timecode}: {s.voiceover}" for s in previous.scenes)
         prompt += ("YOUR PREVIOUS DRAFT:\n" + draft + "\n\n"
@@ -539,6 +544,7 @@ def build_prompt(mode: str, topic: str, hook_type: str, structure: str, profile:
 def _clean_spoken(text: str) -> str:
     """Hashtags and emoji can't be spoken — remove them from a voiceover."""
     text = re.sub(r"#\w+", " ", text)
+    text = re.sub(r"(?<=\d)\s*%", " percent", text)     # "75%" must not become "75"
     text = re.sub(r"[^\w\s'’,.!?;:\-–—…\"]", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -657,6 +663,7 @@ def score_timing(word_count: int, budget: int, wpm: int) -> tuple[float, list[st
 
 
 def _parse_timecode(timecode: str) -> tuple[int, int] | None:
+    '''"0:05-0:10" → (5, 10) in seconds, or None.'''
     match = re.search(r"(\d+):(\d{1,2})\s*[-–—]\s*(\d+):(\d{1,2})", timecode)
     if not match:
         return None
@@ -665,6 +672,7 @@ def _parse_timecode(timecode: str) -> tuple[int, int] | None:
 
 
 def _ngrams(words: list[str], n: int) -> set[tuple[str, ...]]:
+    """All runs of n words."""
     return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
 
 
@@ -789,6 +797,7 @@ _judge_reliability: dict[str, bool] = {}
 
 
 def judge_is_reliable() -> bool:
+    """True if the LLM judge gives a deliberately weak hook a low score."""
     key = _script_model() or f"{os.getenv('LLM_PROVIDER', 'ollama')}:{os.getenv('OLLAMA_MODEL', '')}"
     if key not in _judge_reliability:
         try:
@@ -825,6 +834,7 @@ def judge_hook(hook: str, hook_type: str, topic: str) -> tuple[float | None, lis
 
 
 def _end_sentence(text: str) -> str:
+    """Add a full stop if the text has no end mark."""
     text = text.strip()
     return text if not text or text[-1] in ".!?" else text + "."
 
@@ -879,10 +889,12 @@ def evaluate_script(script: ScriptOutput, baseline: dict, topic: str,
 # ─── [5] Modes ─────────────────────────────────────────────────────────────────
 
 def run_mode(mode: str, topic: str, context: dict, examples: list[dict], hook_type: str,
-             trend: dict | None = None, script_id: int = 1) -> tuple[ScriptOutput, dict]:
+             trend: dict | None = None, script_id: int = 1,
+             facts: dict | None = None) -> tuple[ScriptOutput, dict]:
     """
     Generate (and for full_pipeline, refine) one script in the given mode.
     Every mode is evaluated, so scores are comparable across modes.
+    `facts`: fact_agent.find_facts() result (product path only).
 
     Raises:
         LocalLLMError: the LLM could not produce a usable script.
@@ -897,8 +909,9 @@ def run_mode(mode: str, topic: str, context: dict, examples: list[dict], hook_ty
                                                      if e.get("transcript_roman")]
 
     def attempt(feedback=None, previous=None) -> tuple[ScriptOutput, dict]:
+        """Write one script and score it."""
         prompt = build_prompt(mode, topic, hook_type, structure, profile, baseline, shots,
-                              trend, feedback, previous, context.get("facts"))
+                              trend, feedback, previous, facts)
         script = generate_script(prompt, script_id, hook_type)
         return script, evaluate_script(script, baseline, topic, transcripts)
 
@@ -908,14 +921,17 @@ def run_mode(mode: str, topic: str, context: dict, examples: list[dict], hook_ty
 
     if mode == "full_pipeline":
         def weakest(s: dict) -> float:
+            """The lowest measured score."""
             return min(v for k in METRICS if (v := s[k]) is not None)
 
         def passes(s: dict) -> bool:
+            """True if the script is good enough to stop rewriting."""
             # a high average must not hide one bad metric (e.g. style 1.8)
             return (s["overall"] >= REGEN_THRESHOLD and weakest(s) >= MIN_METRIC_SCORE
                     and s["original"] and s["language_ok"])
 
         def rank(s: dict) -> tuple:
+            """Sort key that decides which attempt is best."""
             # an original script always beats a copied one, and a script in the
             # creator's language mix beats one in the wrong language (a high
             # average must not pick a 44%-English script for an 8%-English creator)
@@ -930,6 +946,18 @@ def run_mode(mode: str, topic: str, context: dict, examples: list[dict], hook_ty
             history.append({"attempt": len(history) + 1, **scores})
             if rank(scores) > rank(best_scores):
                 best_script, best_scores = script, scores
+
+    # Facts: lines no source supports are rewritten (fact_agent.ground_script). Being
+    # true outranks a slightly better score, but not the originality / language gates.
+    grounded, new_facts, fact_check = fact_agent.ground_script(best_script, facts)
+    if grounded is not best_script:
+        scores = evaluate_script(grounded, baseline, topic, transcripts)
+        history.append({"attempt": len(history) + 1, **scores})
+        if scores["original"] >= best_scores["original"] and scores["language_ok"] >= best_scores["language_ok"]:
+            best_script, best_scores = grounded, scores
+        else:
+            fact_check = fact_agent.check_script(best_script, new_facts)
+    facts = new_facts
 
     # Guard rails: the chosen script is checked; one rewrite with the reason, then it is marked unsafe
     verdict = safety.check_script(best_script)
@@ -946,6 +974,7 @@ def run_mode(mode: str, topic: str, context: dict, examples: list[dict], hook_ty
             rewritten = safety.check_script(script)
             if rewritten.ok:
                 best_script, best_scores, verdict = script, scores, rewritten
+                fact_check = fact_agent.check_script(script, facts)
 
     print(f"[ScriptingAgent] {mode} / {hook_type}: overall {best_scores['overall']} "
           f"after {len(history)} attempt(s)")
@@ -957,6 +986,7 @@ def run_mode(mode: str, topic: str, context: dict, examples: list[dict], hook_ty
         "all_scores": history,
         "regen_triggered": len(history) > 1,
         "safety": verdict.as_dict(),
+        "facts": facts and {**{k: v for k, v in facts.items() if k != "sources"}, "check": fact_check},
         "examples_used": len(shots),
         "baseline": {k: v for k, v in baseline.items()
                      if k in ("wpm", "wpm_source", "word_budget", "measured_style", "transcripts",
@@ -981,19 +1011,25 @@ def variant_hooks(profile: dict, n: int = 3) -> list[str]:
 
 
 def generate_variants(topic: str, trend: dict | None = None, profile: dict | None = None,
-                      n: int = 3, paths: CreatorPaths | None = None) -> list[tuple[ScriptOutput, dict]]:
+                      n: int = 3, paths: CreatorPaths | None = None, facts: dict | None = None,
+                      on_variant=None) -> list[tuple[ScriptOutput, dict]]:
     """
     Product path: full pipeline once per signature hook → n distinct variants.
+    `facts`: the Fact Agent's result for this topic. `on_variant(index)` is called
+    before each variant is written (progress).
 
     Raises:
         LocalLLMError: if every variant failed.
     """
-    context = prepare_context(profile, paths, topic)
+    context = prepare_context(profile, paths)
     examples = retrieve_examples(context["retrieval_pool"], topic)
     results, errors, unsafe = [], [], []
     for i, hook in enumerate(variant_hooks(context["profile"], n), 1):
+        if on_variant:
+            on_variant(i - 1)
         try:
-            script, meta = run_mode("full_pipeline", topic, context, examples, hook, trend, script_id=i)
+            script, meta = run_mode("full_pipeline", topic, context, examples, hook, trend, script_id=i,
+                                    facts=facts)
         except LocalLLMError as e:
             print(f"[ScriptingAgent] Variant '{hook}' failed: {e}")
             errors.append(str(e))
@@ -1015,7 +1051,7 @@ def run_ablation(topic: str, trend: dict | None = None, profile: dict | None = N
                  hook_type: str | None = None,
                  paths: CreatorPaths | None = None) -> dict[str, tuple[ScriptOutput, dict]]:
     """Research path: the same topic/hook through all three modes, same evaluator."""
-    context = prepare_context(profile, paths, topic)
+    context = prepare_context(profile, paths)
     examples = retrieve_examples(context["retrieval_pool"], topic)
     hook = hook_type or _extract_style_params(context["profile"])["hook_type"]
     return {mode: run_mode(mode, topic, context, examples, hook, trend) for mode in MODES}
@@ -1045,7 +1081,7 @@ def scripting_agent(state: PipelineState) -> dict[str, Any]:
     try:
         profile = state.get("creator_profile") or None
         if mode in MODES:
-            context = prepare_context(profile, topic=topic)
+            context = prepare_context(profile)
             examples = retrieve_examples(context["retrieval_pool"], topic)
             hook = _extract_style_params(context["profile"])["hook_type"]
             results = [run_mode(mode, topic, context, examples, hook, research_output)]

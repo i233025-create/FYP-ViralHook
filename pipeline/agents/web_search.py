@@ -1,7 +1,7 @@
 """
-web_search.py — signals and facts from outside YouTube (no API keys needed)
+web_search.py — trend signals from outside YouTube (no API keys needed)
 ============================================================================
-Two uses:
+Facts for scripts come from fact_agent.py.
 
   web_check(topic, as_of)   Research Agent, check 5: is the topic alive outside
                             YouTube in the week before `as_of`?
@@ -15,11 +15,6 @@ Two uses:
       GROWTH_MIN) or Wikipedia views grow (≥ WIKI_MIN_DAILY views/day and
       growth ≥ GROWTH_MIN). A topic that fails is marked YouTube-only, not
       dropped.
-
-  wiki_facts(topic)         Scripting Agent: sentences from the best-matching
-                            Wikipedia articles, chosen by overlap with the
-                            topic's keywords, so a small local model writes
-                            from facts instead of inventing them.
 
 All calls are cached in pipeline/cache/web/ and never raise: a failed source
 returns None and the result says which source failed.
@@ -39,7 +34,7 @@ from typing import Any
 
 import requests
 
-USER_AGENT = "ViralHookFYP-research/0.1 (student research project)"
+USER_AGENT = "research-client/1.0"
 TIMEOUT = 15
 CACHE_DIR = Path(__file__).parent.parent / "cache" / "web"
 CACHE_TTL_HOURS = 24 * 7          # past windows never change; today's changes slowly
@@ -58,8 +53,6 @@ GROWTH_MIN = 1.3                  # same threshold as the YouTube "growing" chec
 NEWS_MIN_RECENT = 3               # fewer articles than this is noise
 WIKI_MIN_DAILY = 50               # mean daily views below this is noise
 QUERY_MAX_WORDS = 4
-FACTS_MAX_CHARS = 1500
-FACTS_MAX_ARTICLES = 2
 
 # Words that describe a Shorts video, not its subject: they only make the
 # search miss. Kept short on purpose; everything else is treated as content.
@@ -76,6 +69,7 @@ video videos shorts short reels viral trending part full ultimate secret secrets
 # ─── Cache / HTTP ──────────────────────────────────────────────────────────────
 
 def _cache_file(key: str) -> Path:
+    """Cache file of a request."""
     return CACHE_DIR / (hashlib.sha1(key.encode()).hexdigest()[:20] + ".json")
 
 
@@ -110,10 +104,6 @@ def search_query(topic: str, max_words: int = QUERY_MAX_WORDS) -> str:
     words = re.findall(r"[a-z][a-z'\-]*[a-z]|[a-z]", text)
     kept = [w for w in words if w not in _STOP and len(w) > 1]
     return " ".join(list(dict.fromkeys(kept))[:max_words])
-
-
-def _keywords(text: str) -> set[str]:
-    return set(search_query(text, max_words=50).split())
 
 
 # ─── News ──────────────────────────────────────────────────────────────────────
@@ -175,6 +165,7 @@ def _title_matches(title: str, query: str) -> bool:
 
 
 def wiki_signal(query: str, as_of: date) -> dict | None:
+    """Views of the matching article: last 7 days vs the 3 weeks before. None if there is none."""
     titles = [t for t in wiki_articles(query, limit=3) if _title_matches(t, query)]
     if not titles:
         return None
@@ -219,51 +210,3 @@ def web_check(topic: str, as_of: date | datetime) -> dict[str, Any]:
         reason = ("news growing" if news_ok else "") + (" + " if news_ok and wiki_ok else "") + \
                  ("Wikipedia views growing" if wiki_ok else "") if passes else "YouTube-only"
     return {"query": query, "news": news, "wikipedia": wiki, "passes": passes, "reason": reason}
-
-
-# ─── Facts for the Scripting Agent ─────────────────────────────────────────────
-
-def _article_text(title: str) -> str:
-    got = _cached_get(WIKI_API, {"action": "query", "prop": "extracts", "explaintext": 1,
-                                 "redirects": 1, "titles": title, "format": "json"})
-    if not got or got[0] != 200:
-        return ""
-    try:
-        pages = json.loads(got[1])["query"]["pages"]
-        return next(iter(pages.values())).get("extract", "") or ""
-    except (KeyError, ValueError, StopIteration):
-        return ""
-
-
-def _sentences(text: str) -> list[str]:
-    text = re.sub(r"\n=+[^=\n]+=+\n", "\n", text)        # section headings
-    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
-    return [p.strip() for p in parts if 40 <= len(p.strip()) <= 400]
-
-
-def wiki_facts(topic: str, max_chars: int = FACTS_MAX_CHARS,
-               max_articles: int = FACTS_MAX_ARTICLES) -> list[dict]:
-    """
-    Sentences from the best-matching Wikipedia articles, most relevant first
-    (keyword overlap with the topic), each with its source. [] when nothing
-    was found or the network failed — the script is then written as before.
-    """
-    query = search_query(topic, max_words=6)
-    keys = _keywords(topic)
-    if not keys:
-        return []
-    scored = []
-    for rank, title in enumerate(wiki_articles(query, limit=max_articles)):
-        url = "https://en.wikipedia.org/wiki/" + title.replace(" ", "_")
-        for pos, sentence in enumerate(_sentences(_article_text(title))):
-            overlap = len(keys & _keywords(sentence))
-            if overlap:
-                # more shared keywords first; then earlier articles and earlier sentences
-                scored.append((-overlap, rank, pos, sentence, title, url))
-    facts, used = [], 0
-    for _, _, _, sentence, title, url in sorted(scored):
-        if used + len(sentence) > max_chars:
-            break
-        facts.append({"text": sentence, "source": title, "url": url})
-        used += len(sentence)
-    return facts

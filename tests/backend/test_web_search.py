@@ -1,4 +1,4 @@
-"""web_search.py: query building, news/Wikipedia growth, check 5, facts — no network."""
+"""web_search.py: query building, news/Wikipedia growth, check 5 — no network."""
 import json
 import re
 import sys
@@ -8,7 +8,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from pipeline.agents import research_agent as ra  # noqa: E402
-from pipeline.agents import scripting_agent as sa  # noqa: E402
 from pipeline.agents import web_search as ws  # noqa: E402
 
 AS_OF = date(2026, 12, 4)
@@ -88,30 +87,6 @@ def test_wikipedia_growth_counts_and_unrelated_article_is_ignored(monkeypatch):
     monkeypatch.setattr(ws, "_cached_get", fake_web(news_by_window=[0, 0, 0, 0],
                                                     article="Mike Tomlin", daily_views=views))
     assert ws.web_check("Motivational Quotes", AS_OF)["wikipedia"] is None
-
-
-def test_facts_pick_topic_sentences_within_budget(monkeypatch):
-    text = ("Cricket balls are traditionally red and are used in Test cricket matches.\n"
-            "White cricket balls are used in One Day International and T20 matches.\n"
-            "The ball is made of cork covered by leather and stitched by hand by workers.\n"
-            "London is a large city with many famous parks and museums to visit there.")
-    monkeypatch.setattr(ws, "_cached_get", fake_web(article="Cricket ball", extract=text))
-    facts = ws.wiki_facts("types of cricket balls and when they are used")
-    assert [f["text"][:5] for f in facts][:2] == ["Crick", "White"]
-    assert all("London" not in f["text"] for f in facts)
-    assert facts[0]["url"] == "https://en.wikipedia.org/wiki/Cricket_ball"
-    assert ws.wiki_facts("types of cricket balls", max_chars=80) == facts[:1]
-
-
-def test_facts_go_into_every_scripting_prompt():
-    facts = [{"text": "Red balls are used in Test cricket.", "source": "Cricket ball", "url": "u"}]
-    baseline = {"wpm": 150, "word_budget": 75}
-    prompt = sa.build_prompt("no_history", "cricket balls", "Bold Claim", "list", {}, baseline, [],
-                             facts=facts)
-    assert "FACTS (from Wikipedia: Cricket ball)" in prompt
-    assert "- Red balls are used in Test cricket." in prompt
-    assert "FACTS" not in sa.build_prompt("no_history", "cricket balls", "Bold Claim", "list", {},
-                                          baseline, [])
 
 
 def test_web_checks_mark_trends_without_changing_type(monkeypatch):

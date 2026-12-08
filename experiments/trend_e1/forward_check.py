@@ -33,10 +33,12 @@ MATCH_SIMILARITY = 0.6
 
 
 def _unit(x: np.ndarray) -> np.ndarray:
+    """Scale vectors to length 1."""
     return x / np.clip(np.linalg.norm(x, axis=-1, keepdims=True), 1e-9, None)
 
 
 def main() -> None:
+    """Command line entry point."""
     p = argparse.ArgumentParser()
     p.add_argument("--from", dest="day_a", required=True, metavar="YYYY-MM-DD")
     p.add_argument("--niches", nargs="+", default=None)
