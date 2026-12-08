@@ -27,7 +27,14 @@ from rich.console import Console
 # Loading Whisper reads ~75 MB from disk and initialises PyTorch layers —
 # doing this ONCE and reusing it is critical for performance when processing
 # multiple videos in a loop.
-_whisper_model = None
+_whisper_model = None      # model used by the most recent transcribe_audio() call
+_whisper_models: dict = {}  # size → loaded model (English pass + Urdu pass may use different sizes)
+
+# Spoken language Whisper detected in the most recent transcribe_audio() call
+# (ISO code, e.g. "en", "hi"). With language="en" (or task="translate") the
+# transcript is always English, so this is the only record of what the creator actually spoke —
+# the Scripting Agent uses it to keep translated videos out of its style baseline.
+last_language: str = ""
 
 console = Console()
 
@@ -111,6 +118,17 @@ def download_audio(url: str, output_dir: str) -> str:
         raise RuntimeError(f"Unexpected error during audio download: {e}") from e
 
 
+def detect_spoken_language(audio_path: str) -> str:
+    """Whisper language ID on the first 30 s ("" if it fails). Needs the model loaded."""
+    try:
+        audio = whisper.pad_or_trim(whisper.load_audio(audio_path))
+        mel = whisper.log_mel_spectrogram(audio, n_mels=_whisper_model.dims.n_mels).to(_whisper_model.device)
+        _, probs = _whisper_model.detect_language(mel)
+        return max(probs, key=probs.get)
+    except Exception:
+        return ""
+
+
 def transcribe_audio(audio_path: str, model_size: str = "tiny", language: str = None, task: str = "translate") -> str:
     """
     Transcribe (or translate) an audio file using OpenAI Whisper.
@@ -134,7 +152,8 @@ def transcribe_audio(audio_path: str, model_size: str = "tiny", language: str = 
         FileNotFoundError: If audio_path doesn't exist.
         RuntimeError:      If Whisper fails.
     """
-    global _whisper_model  # Access the module-level model cache
+    global _whisper_model, last_language  # module-level model cache + detected language
+    last_language = ""
 
     if not os.path.exists(audio_path):
         raise FileNotFoundError(f"Audio file not found: '{audio_path}'")
@@ -143,13 +162,14 @@ def transcribe_audio(audio_path: str, model_size: str = "tiny", language: str = 
     # Only load the Whisper model on the first call in a session.
     # This "lazy loading" pattern avoids reloading ~75 MB of model weights
     # on every call — a significant performance win across multiple videos.
-    if _whisper_model is None:
+    if model_size not in _whisper_models:
         console.print(
             f"\n  [yellow]⚙ Loading Whisper '{model_size}' model...[/yellow] "
-            "(first run downloads ~75MB, then cached permanently)"
+            "(first run downloads the weights, then cached permanently)"
         )
-        _whisper_model = whisper.load_model(model_size)
-        console.print(f"  [green]✓ Whisper model loaded[/green]")
+        _whisper_models[model_size] = whisper.load_model(model_size)
+        console.print("  [green]✓ Whisper model loaded[/green]")
+    _whisper_model = _whisper_models[model_size]
 
     console.print(f"  [cyan]🎙 Transcribing:[/cyan] {os.path.basename(audio_path)}")
     start_time = time.time()
@@ -163,6 +183,10 @@ def transcribe_audio(audio_path: str, model_size: str = "tiny", language: str = 
             audio_path, fp16=False, language=language, task=task
         )
         transcript: str = result.get("text", "").strip()
+        # With a forced language, result["language"] is just that language, so
+        # detect what was actually spoken (first 30 s) for the style baseline.
+        last_language = (detect_spoken_language(audio_path) if language else None) \
+            or result.get("language") or language or ""
 
         # ── Clean up hallucinated garbage characters ──────────────────────
         # Whisper tiny sometimes hallucinates non-Latin/non-Urdu characters

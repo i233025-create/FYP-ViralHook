@@ -6,7 +6,8 @@
 import PREMIERE_XML from './premiereXml.js'
 
 export const NICHES = [
-  'Tech', 'Finance', 'Fitness', 'Beauty', 'Gaming', 'Education', 'Personal Growth',
+  'Food & Cooking', 'Tech', 'Finance', 'Fitness', 'Beauty', 'Gaming', 'Education', 'Science', 'Personal Growth',
+  'Motivation', 'Lifestyle', 'Travel', 'Comedy', 'Sports',
 ]
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
@@ -15,6 +16,7 @@ export const MOCK_USERS = [
 ]
 
 // ── Creator Profiles ─────────────────────────────────────────────────────────
+/** Profile of a creator set up without videos. */
 export const MOCK_NEW_CREATOR_PROFILE = (formData) => ({
   id: 'cp_new_' + Date.now(),
   type: 'new',
@@ -28,6 +30,7 @@ export const MOCK_NEW_CREATOR_PROFILE = (formData) => ({
   analyzedVideos: 0, drafts: 0, scheduled: 0, published: 0,
 })
 
+/** Profile learned from uploaded videos. */
 export const MOCK_EXPERIENCED_CREATOR_PROFILE = (handle, niche) => ({
   id: 'cp_exp_' + Date.now(),
   type: 'experienced',
@@ -79,6 +82,7 @@ export const MOCK_TRENDING_TOPICS = [
 ]
 
 // ── Script Variants ───────────────────────────────────────────────────────────
+/** Three script variants that pass. */
 export const MOCK_SCRIPT_VARIANTS = (topic) => [
   {
     id: 'sv_a', label: 'VARIANT A', topic,
@@ -106,6 +110,7 @@ export const MOCK_SCRIPT_VARIANTS = (topic) => [
   },
 ]
 
+/** Variants that miss the quality bar. */
 export const MOCK_FAILED_VARIANTS = (topic) => [
   {
     id: 'fv_a', label: 'VARIANT A', topic,
@@ -123,6 +128,7 @@ export const MOCK_FAILED_VARIANTS = (topic) => [
   },
 ]
 
+/** Five scenes for a topic. */
 function buildScenes(topic, style) {
   const bases = {
     contrarian: [
@@ -151,6 +157,7 @@ function buildScenes(topic, style) {
 }
 
 // ── Production Plan ───────────────────────────────────────────────────────────
+/** Production plan of a script variant. */
 export const MOCK_PRODUCTION_PLAN = (scriptVariant) => ({
   id: 'pp_' + Date.now(),
   title: scriptVariant?.topic || 'AI Agents & Software Development',
@@ -169,12 +176,14 @@ export const MOCK_XML_SUMMARY = {
 export const generateMockXML = (_plan) => PREMIERE_XML
 
 // ── Video Timeline (AI Video screen) ─────────────────────────────────────────
+/** Timeline of a rendered video. */
 export const MOCK_VIDEO_TIMELINE = (scenes) =>
   (scenes || buildScenes('AI Agents', 'contrarian')).map((sc) => ({
     ...sc,
     thumbnailBg: sceneColor(sc.segment),
   }))
 
+/** Colour of a scene segment. */
 function sceneColor(segment) {
   const map = {
     HOOK: '#5865F2', SETUP: '#3BA55C', 'MAIN POINT': '#FAA61A',
@@ -185,21 +194,12 @@ function sceneColor(segment) {
   return map[segment] || '#4F545C'
 }
 
-// ── Mock visual assets for swap ───────────────────────────────────────────────
-export const MOCK_VISUAL_ASSETS = [
-  { id: 'va1', label: 'Talking Head - Direct', color: '#5865F2' },
-  { id: 'va2', label: 'Screen Recording', color: '#3BA55C' },
-  { id: 'va3', label: 'B-Roll: Coding Interface', color: '#FAA61A' },
-  { id: 'va4', label: 'B-Roll: Data / Stats Graphic', color: '#ED4245' },
-  { id: 'va5', label: 'Text Animation Overlay', color: '#9C84EF' },
-  { id: 'va6', label: 'Split Screen', color: '#00B0F4' },
-]
-
 // ── Instagram / Publishing ────────────────────────────────────────────────────
 export const MOCK_INSTAGRAM_ACCOUNT = {
   handle: '@alexcreates', connected: true, followers: '12.4K', avatar: 'AC',
 }
 
+/** Instagram caption for a topic. */
 export const MOCK_CAPTION = (topic) =>
   (topic || 'AI is changing software development') + ' and most developers are missing the shift.\n\nHere\'s what\'s actually happening\n\n#AI #SoftwareDevelopment #TechTrends #BuildInPublic #AIAgents'
 

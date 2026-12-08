@@ -22,6 +22,19 @@ WORKSPACE_ROOT = Path(__file__).parent.parent.parent.resolve()
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
+# Tests never load models: in the video venv (diffusers + CUDA) clip generation
+# would otherwise switch on by itself (VIDEO_CLIP_GEN=auto) and load LTX-Video.
+os.environ["VIDEO_CLIP_GEN"] = "off"
+# Renders stay in-process (with the tests' fakes) even when a local .env sets
+# VIDEO_PYTHON; load_dotenv never overrides a variable that is already set.
+os.environ["VIDEO_PYTHON"] = ""
+# Guard rails: the LLM classifier and the frame check (NSFW model, CLIP) stay
+# off unless a test switches them on — the blocklist and prompt guard always run.
+os.environ["GUARDRAIL_LLM"] = "0"
+os.environ["GUARDRAIL_FRAMES"] = "0"
+# No web searches: fact tests switch this on with fake services
+os.environ["FACT_SEARCH"] = "0"
+
 
 # ── Markers ───────────────────────────────────────────────────────────────────
 def pytest_configure(config):
@@ -125,3 +138,65 @@ def sample_production_plan(sample_scenes):
         "totalDuration": "00:27",
         "scenes": sample_scenes,
     }
+
+
+# ── Signed-in clients for server.py (temporary DB + workspaces) ───────────────
+
+@pytest.fixture
+def make_user_client(tmp_path, monkeypatch):
+    """
+    Factory: make_user_client("a@example.com") → a TestClient for server.app,
+    signed in as a fresh user. All users share one temporary database and a
+    temporary data/users/ folder, so nothing touches the real data/.
+    """
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+    from sqlalchemy.orm import sessionmaker
+
+    import server
+    from backend import auth, workspace
+    from backend.config import Settings
+    from backend.db import get_db, make_engine, migrate
+    from backend.mailer import ConsoleMailer
+
+    url = f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
+    migrate(url)
+    engine = make_engine(url)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    settings = Settings(env="test", database_url=url, jwt_secret="t" * 48, cookie_secure=False,
+                        allowed_origins=("http://localhost:5173",), frontend_url="http://localhost:5173")
+    monkeypatch.setattr(workspace, "USERS_DIR", tmp_path / "users")
+
+    def db_override():
+        s = Session()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    overrides = {get_db: db_override, auth.settings_dep: lambda: settings,
+                 auth.mailer_dep: lambda: ConsoleMailer()}
+    server.app.dependency_overrides.update(overrides)
+
+    def make(email="creator@example.com", name="Creator", plan="pro"):
+        """plan: 'free' (no subscription) or a paid plan id put in place directly."""
+        from datetime import timedelta
+        from backend.models import Subscription, utcnow
+
+        client = TestClient(server.app)
+        res = client.post("/auth/signup", json={"name": name, "email": email, "password": "test password 123"})
+        assert res.status_code == 201, res.text
+        client.user_id = res.json()["user"]["id"]
+        if plan != "free":
+            with Session() as db:
+                now = utcnow()
+                db.add(Subscription(user_id=client.user_id, plan=plan, current_period_start=now,
+                                    current_period_end=now + timedelta(days=30)))
+                db.commit()
+        client.Session = Session
+        return client
+
+    yield make
+    for key in overrides:
+        server.app.dependency_overrides.pop(key, None)
+    engine.dispose()

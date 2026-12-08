@@ -1,30 +1,42 @@
 
 """
-video_profiler.py — Per-Video Profile Extraction via Groq LLM
-==============================================================
-This module takes a raw transcript and uses an LLM (LLaMA 3 via Groq) to
-extract a structured per-video profile: topic, hook, tone, pacing, etc.
+video_profiler.py — Per-Video Profile Extraction via LLM
+=========================================================
+This module takes a raw transcript and uses an LLM to extract a structured
+per-video profile: topic, hook, tone, pacing, etc.
 
 Architecture — LCEL (LangChain Expression Language):
   We use the pipe operator pattern:  prompt | llm | output_parser
   This creates a "chain" object that is composable, readable, and testable.
   LCEL is LangChain's modern recommended approach (vs the older LLMChain).
 
-Why Groq?
-  Groq offers a FREE tier for LLaMA 3 with very high throughput. For a
-  university POC this is ideal — no billing required, and LLaMA 3 8B is
-  capable enough for structured JSON extraction from short transcripts.
+Which LLM?
+  The shared client in pipeline/local_llm.py: a local Ollama model by default
+  (no API, no key), or Groq when LLM_PROVIDER=groq. See llm_chain.py.
 """
 
 import json
+import os
 import time
 from typing import Any
 
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.runnables import Runnable
-from langchain_groq import ChatGroq
 from rich.console import Console
+
+try:
+    from profile_stats import informative_title
+    from visual_read import prompt_text
+except ImportError:  # imported as a package (tests, Module 2)
+    from module1_style_extraction.profile_stats import informative_title
+    from module1_style_extraction.visual_read import prompt_text
+
+try:
+    from llm_chain import LocalLLMError, json_chain, provider_label
+    from profile_stats import FORMATS, HOOK_TYPES, PACINGS, TONES, normalise_choice, options_text
+except ImportError:  # imported as a package, e.g. by Module 2
+    from module1_style_extraction.llm_chain import LocalLLMError, json_chain, provider_label
+    from module1_style_extraction.profile_stats import (FORMATS, HOOK_TYPES, PACINGS, TONES,
+                                                        normalise_choice, options_text)
 
 console = Console()
 
@@ -39,87 +51,86 @@ console = Console()
 #   3. "ONLY output valid JSON" — minimises prose wrapper text that would
 #      break the JSON parser.
 #   4. {transcript} and {video_url} are LCEL placeholders filled at runtime.
-VIDEO_PROFILE_PROMPT = """You are an expert content strategist and YouTube analytics specialist.
-Your task is to analyze the following YouTube Shorts transcript and extract a structured content profile.
+VIDEO_PROFILE_PROMPT = """You are an expert content strategist and short-video analytics specialist.
+Your task is to analyze ONE short video by a creator and extract a structured content profile.
 
-TRANSCRIPT:
+VIDEO TITLE / CAPTION (written by the creator; the most reliable clue to what the video is about):
+{title}
+
+TRANSCRIPT IN THE CREATOR'S OWN WORDS (Roman Urdu = Urdu in English letters; spelling may be off):
+{transcript_roman}
+
+TRANSCRIPT IN ENGLISH (automatic speech recognition; brand and place names may be misheard):
 {transcript}
 
-VIDEO URL: {video_url}
+ON-SCREEN TEXT (read from the video frames by OCR, in order: captions, titles, overlays, screen
+recordings; letters may be slightly off. When nobody speaks, THIS is what the video says):
+{on_screen_text}
 
-Analyze the transcript carefully and output ONLY a valid JSON object with this exact schema.
+WHAT IS SHOWN (frames described by a vision model):
+{scenes}
+
+VIDEO FILE / URL: {video_url}
+
+Use ALL of the above together: speech, caption, on-screen text and what is shown. A video with
+no speech is still about what its on-screen text and pictures show; never guess a topic that
+none of them supports.
+
+Analyze the video carefully and output ONLY a valid JSON object with this exact schema.
 Do NOT include any text before or after the JSON. Do NOT use markdown code blocks.
+Write all values in English.
 
 {{
-  "topic": "the main subject or topic of this video in 5-10 words",
-  "hook_text": "the exact opening 1-2 sentences used to grab attention",
-  "hook_type": "one of: Contrarian, Curiosity Gap, Bold Claim, Question, Statistic, Story",
+  "topic": "the main subject of this video in 5-10 words",
+  "topic_tags": ["2 or 3 subject tags of 1-3 words. FIRST the broad category (e.g. 'makeup', 'skincare', 'street food', 'fitness', 'tech'), then 1-2 more specific subjects (e.g. 'affordable makeup', 'sunscreen', 'biryani'). Subjects only: no adjectives alone like 'best' or 'affordable', no brand names"],
+  "content_format": "one of: {formats}",
+  "hook_text": "the exact opening 1-2 sentences used to grab attention (the first on-screen text if nobody speaks)",
+  "hook_type": "one of: {hook_types}",
   "structure": "the narrative structure, e.g. Problem → Solution → Demo or Hook → Explanation → CTA",
-  "tone": "one of: Conversational, Technical, Humorous, Inspirational, Sarcastic, Educational",
+  "tone": "one of: {tones}",
   "pacing": "one of: Slow, Moderate, Fast-paced",
-  "key_phrases": ["3-5 memorable phrases, catchphrases, or distinctive word choices from the transcript"],
+  "key_phrases": ["3-5 memorable phrases, catchphrases, or distinctive word choices from the transcript or on-screen text"],
   "transcript_summary": "2-3 sentence summary of what the video covers and its main takeaway"
 }}"""
 
 
-def create_video_profiler_chain(groq_api_key: str) -> Runnable:
+def create_video_profiler_chain(groq_api_key: str | None = None) -> Runnable:
     """
-    Build and return the LCEL chain for per-video profile extraction.
+    Build the LCEL chain for per-video profile extraction:
+      prompt | shared LLM (JSON mode)  →  dict
 
-    The chain is a three-stage pipeline composed with the pipe operator (|):
-      ChatPromptTemplate  →  ChatGroq (LLM)  →  JsonOutputParser
+    The LLM comes from pipeline/local_llm.py (LLM_PROVIDER: local Ollama by
+    default, Groq optional). `groq_api_key` is kept for backward
+    compatibility and ignored — Groq reads GROQ_API_KEY from the environment.
 
-    Each stage is a LangChain "Runnable". The pipe operator connects
-    them into a single Runnable that accepts a dict and returns a dict.
-
-    Args:
-        groq_api_key: Groq API key string from environment variables.
+    temperature=0.3: low, because this is structured extraction — we want
+    consistency, with a little randomness so retries can differ.
 
     Returns:
-        A LangChain Runnable (LCEL chain) that accepts:
-            {"transcript": str, "video_url": str}
-        and returns a parsed JSON dict matching the per-video profile schema.
-
-    Raises:
-        ValueError: If groq_api_key is empty.
+        A Runnable that accepts {"transcript": str, "video_url": str}
+        and returns a dict matching the per-video profile schema.
     """
-    if not groq_api_key:
-        raise ValueError(
-            "GROQ_API_KEY is not set. Copy .env.example to .env and add your key "
-            "from https://console.groq.com"
-        )
+    template = (VIDEO_PROFILE_PROMPT.replace("{formats}", options_text(FORMATS))
+                .replace("{tones}", options_text(TONES))
+                .replace("{hook_types}", ", ".join(HOOK_TYPES)))
+    # PROFILE_MODEL: a 7B model labels format / tags far more consistently than
+    # the 3B default (Ollama only; unset = OLLAMA_MODEL).
+    model = os.getenv("PROFILE_MODEL") if os.getenv("LLM_PROVIDER", "ollama").lower() == "ollama" else None
+    return json_chain(template, temperature=0.3, max_tokens=1024, model=model or None)
 
-    # ── Build the prompt template ────────────────────────────────────────────
-    # ChatPromptTemplate.from_template() creates a human-turn message with
-    # the placeholders {transcript} and {video_url} filled by LCEL at runtime.
-    prompt = ChatPromptTemplate.from_template(VIDEO_PROFILE_PROMPT)
 
-    # ── Initialise the Groq LLM ──────────────────────────────────────────────
-    # temperature=0.3: Low temperature makes the output more deterministic.
-    # For structured JSON extraction we want consistency, not creativity.
-    # A small amount of randomness (0.3 vs 0.0) prevents the model from
-    # getting "stuck" repeating identical phrasing across similar transcripts.
-    llm = ChatGroq(
-        api_key=groq_api_key,
-        model_name="openai/gpt-oss-20b",
-        temperature=0.3,
-        # max_tokens=1024 is more than enough for our small JSON schema.
-        # Setting a limit prevents runaway generation and controls API usage.
-        max_tokens=1024,
-    )
-
-    # ── Output parser ────────────────────────────────────────────────────────
-    # JsonOutputParser extracts the JSON object from the LLM's text response.
-    # It handles cases where the model wraps JSON in markdown (```json ...```)
-    # by stripping code fences before parsing.
-    output_parser = JsonOutputParser()
-
-    # ── Compose the LCEL chain ───────────────────────────────────────────────
-    # The pipe operator (|) connects Runnables: the output of each stage
-    # becomes the input of the next. This is the core LCEL pattern.
-    chain = prompt | llm | output_parser
-
-    return chain
+def _clean_profile(profile: dict) -> dict:
+    """Snap the choice fields onto their vocabularies and tidy the lists."""
+    for key in ("key_phrases", "topic_tags"):
+        if isinstance(profile.get(key), str):
+            profile[key] = [profile[key]]
+        profile[key] = [str(x).strip() for x in profile.get(key) or [] if str(x).strip()]
+    profile["topic_tags"] = profile["topic_tags"][:3] or [str(profile.get("topic", ""))]
+    profile["content_format"] = normalise_choice(profile.get("content_format"), FORMATS, "Other")
+    profile["tone"] = normalise_choice(profile.get("tone"), TONES, "Conversational")
+    profile["hook_type"] = normalise_choice(profile.get("hook_type"), HOOK_TYPES, "Bold Claim")
+    profile["pacing"] = normalise_choice(profile.get("pacing"), PACINGS, "Moderate")
+    return profile
 
 
 def extract_video_profile(
@@ -127,6 +138,9 @@ def extract_video_profile(
     transcript: str,
     video_url: str,
     max_retries: int = 2,
+    title: str = "",
+    transcript_roman: str = "",
+    visual: dict | None = None,
 ) -> dict[str, Any]:
     """
     Run the profiler chain on a transcript and return the structured profile.
@@ -140,6 +154,12 @@ def extract_video_profile(
         transcript:  Raw transcript text from Whisper.
         video_url:   The source YouTube URL (added to profile for traceability).
         max_retries: Maximum additional retry attempts on JSON parse failure.
+        title:       The creator's caption / title for the video (captions.csv
+                     or the file name). Clean text, unlike the ASR transcript —
+                     it often says outright what kind of video it is.
+        transcript_roman: Roman Urdu transcript (the creator's own words), "" if none.
+        visual:      visual_read.read_video() result: on-screen text + scene
+                     descriptions. Kept in the profile as "visual".
 
     Returns:
         Dict matching the per-video profile schema, with an extra "video_url"
@@ -150,20 +170,30 @@ def extract_video_profile(
     """
     # Guard against empty transcripts — sending an empty transcript to the
     # LLM would produce meaningless output and waste API quota.
-    if not transcript or not transcript.strip():
+    # A video with no speech can still be profiled from its caption, on-screen
+    # text or pictures. A file-name title ("3") alone is no information: the LLM
+    # would invent a topic, so such a video gets the placeholder (left out of
+    # the creator profile).
+    on_screen, shown = prompt_text(visual)
+    if (not any(str(t or "").strip() for t in (transcript, transcript_roman, on_screen, shown))
+            and not informative_title(title)):
         console.print(
-            "  [yellow]⚠ Empty transcript — returning placeholder profile[/yellow]"
+            "  [yellow]⚠ No speech and no caption — returning placeholder profile[/yellow]"
         )
         return {
             "topic": "Unknown (empty transcript)",
+            "topic_tags": [],
+            "content_format": "Unknown",
             "hook_text": "",
             "hook_type": "Unknown",
             "structure": "Unknown",
             "tone": "Unknown",
             "pacing": "Unknown",
             "key_phrases": [],
+            "title": title,
             "transcript_summary": "No transcript was available for this video.",
             "video_url": video_url,
+            "visual": visual or {},
         }
 
     last_error: Exception | None = None
@@ -171,14 +201,18 @@ def extract_video_profile(
     for attempt in range(1, max_retries + 2):  # +2: range exclusive, start at 1
         try:
             console.print(
-                f"  [cyan]🤖 Sending to Groq LLM[/cyan] "
+                f"  [cyan]🤖 Sending to LLM: {provider_label()}[/cyan] "
                 f"(attempt {attempt}/{max_retries + 1})..."
             )
 
-            # chain.invoke() sends the formatted prompt to Groq and returns
-            # the parsed JSON dict via JsonOutputParser.
+            # chain.invoke() sends the formatted prompt to the LLM and returns
+            # the parsed JSON dict (JSON mode in pipeline/local_llm.py).
             profile: dict = chain.invoke({
-                "transcript": transcript,
+                "transcript": transcript.strip() or "(no speech recognised)",
+                "transcript_roman": transcript_roman.strip() or "(not available)",
+                "title": title.strip() or "(none)",
+                "on_screen_text": on_screen or "(none found)",
+                "scenes": shown or "(not available)",
                 "video_url": video_url,
             })
 
@@ -198,17 +232,22 @@ def extract_video_profile(
             if isinstance(profile.get("key_phrases"), str):
                 profile["key_phrases"] = [profile["key_phrases"]]
 
-            # Add source URL for traceability in the vector store
+            profile = _clean_profile(profile)
+
+            # Add source URL and title for traceability in the vector store
             profile["video_url"] = video_url
+            profile["title"] = title
+            profile["visual"] = visual or {}
 
             console.print(
                 f"  [green]✓ Profile extracted:[/green] "
-                f"{profile.get('topic', 'N/A')} | {profile.get('tone', '')} | "
+                f"{profile.get('topic', 'N/A')} | {profile.get('content_format', '')} | {profile.get('tone', '')} | "
                 f"{profile.get('pacing', '')}"
             )
             return profile
 
-        except (json.JSONDecodeError, ValueError, KeyError) as e:
+        except (json.JSONDecodeError, ValueError, KeyError, LocalLLMError) as e:
+            # LocalLLMError: invalid JSON from a small local model is worth a retry
             last_error = e
             console.print(
                 f"  [yellow]⚠ JSON parse error (attempt {attempt}): {e}[/yellow]"
@@ -221,7 +260,7 @@ def extract_video_profile(
 
         except Exception as e:
             # Network errors, auth errors, etc. — not retryable
-            raise RuntimeError(f"Groq API call failed: {e}") from e
+            raise RuntimeError(f"LLM call failed: {e}") from e
 
     raise RuntimeError(
         f"Failed to extract valid JSON profile after {max_retries + 1} attempts. "

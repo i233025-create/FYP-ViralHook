@@ -1,0 +1,81 @@
+date,niche,rank,topic,trend_type,label,query,web,news_recent,news_prior_weekly,news_growth,wiki_article,wiki_recent_daily,wiki_growth,reason
+2026-11-28,motivation,1,15 Daily Habits That Can Change Your Life! Healthy Lifestyle Tips,trend,trend,habits change life healthy,False,59,59.3,0.99,Habit,156.4,1.14,YouTube-only
+2026-11-28,motivation,2,"A Small Help, A Big Happiness",emerging,trend,small help big happiness,False,13,24.7,0.55,Happiness,431.3,1.12,YouTube-only
+2026-11-28,motivation,3,How to Break Bad Habits Build Unstoppable Self-Discipline! Practical Life Guide,emerging,not_trend,break bad habits unstoppable,False,0,0.3,0.75,,,,YouTube-only
+2026-11-28,motivation,4,UPSC motivational quotes,evergreen,not_trend,upsc motivational quotes,False,0,0,1.0,,,,YouTube-only
+2026-11-28,motivation,5,Obsession bleeds. Discipline walks,evergreen,trend,obsession bleeds discipline walks,False,0,0,1.0,,,,YouTube-only
+2026-11-28,fitness_beginners,1,4 Push-Up Variations to Build Serious Strength!,trend,trend,push-up variations strength,True,4,2,1.67,Push-up,175.3,0.94,news growing
+2026-11-28,fitness_beginners,2,20 minute home workout,evergreen,not_trend,home workout,False,73,66,1.1,Jane Fonda's Workout,97.6,1.12,YouTube-only
+2026-11-28,fitness_beginners,3,"6 Best Home Workout Exercises for Abs, Glutes Toned Legs Full Body No Equipment",evergreen,not_trend,home workout exercises abs,False,24,38,0.64,Jane Fonda's Workout,97.6,1.12,YouTube-only
+2026-11-28,fitness_beginners,4,Belly fat loss homeworkout,evergreen,not_trend,belly fat loss homeworkout,False,5,6.7,0.78,,,,YouTube-only
+2026-11-28,fitness_beginners,5,Use these 4 tips to help you start your fitness journey the right way . Had I kn,evergreen,trend,help start fitness journey,False,8,16.3,0.52,,,,YouTube-only
+2026-11-28,tech_reviews,1,Moving iPhone apps like this?! handy selection of amazing forgotten iOS tips and,trend,trend,moving iphone apps like,False,24,33,0.74,,,,YouTube-only
+2026-11-28,tech_reviews,2,Top AI Tools Explained in 60 Seconds Which One Should You Try?,evergreen,not_trend,ai tools explained seconds,False,16,28.7,0.57,,,,YouTube-only
+2026-11-28,tech_reviews,3,Top 3 Genius Kitchen Gadgets!,evergreen,trend,genius kitchen gadgets,False,34,29,1.17,,,,YouTube-only
+2026-11-28,tech_reviews,4,Is the IPHONE DUO worth BUYING?!,evergreen,trend,iphone duo worth buying,False,48,52.3,0.92,IPhone XR,509.9,0.95,YouTube-only
+2026-11-28,tech_reviews,5,Close-up look at Motorola's new flagship phone,topic,trend,close-up look motorola's flagship,False,3,6.3,0.55,Motorola Mobility,598,0.94,YouTube-only
+2026-11-28,quick_recipes,1,Air fryer series Garelu experiment in air fryer,trend,trend,air fryer series garelu,False,0,0,1.0,,,,YouTube-only
+2026-11-28,quick_recipes,2,One Meal a Day A High-Protein Approach to Fat Loss,trend,not_trend,one meal high-protein approach,False,24,37.3,0.65,School meal,48.9,0.66,YouTube-only
+2026-11-28,quick_recipes,3,Easy Salmon Dinner on the Blackstone a weeknight family dinner that we all love!,trend,trend,salmon dinner blackstone weeknight,False,0,0,1.0,,,,YouTube-only
+2026-11-28,quick_recipes,4,Chia Seed Bread With No Flour Get my cookbook 52 high-protein meals 50 desserts,trend,trend,chia seed bread no,False,2,4.3,0.56,Chia seed,652,0.8,YouTube-only
+2026-11-28,quick_recipes,5,Layered Cabbage and Beef Loaf Cheesy Ground Beef Dinner,trend,trend,layered cabbage beef loaf,False,0,0,1.0,Bacon and cabbage,43.1,1.02,YouTube-only
+2026-12-01,motivation,1,UPSC motivational quotes,trend,not_trend,upsc motivational quotes,False,0,0,1.0,,,,YouTube-only
+2026-12-01,motivation,2,3 Mindset Rules That Make People Respect You Build a Powerful Personality,trend,trend,mindset rules people respect,False,2,0.3,2.25,Ainu people,1990.6,0.88,YouTube-only
+2026-12-01,motivation,3,Most Powerful Motivational Quotes That Will Change Your Life Charlie Chaplin Lif,emerging,trend,powerful motivational quotes change,False,2,2.7,0.82,Psychology of climate change denial,8.3,0.8,YouTube-only
+2026-12-01,motivation,4,It Took Me 7 Years to Learn This 7 Life Lessons Everyone Must Know,emerging,trend,took me years learn,False,66,72.7,0.91,Hundred Years' War,2141.4,0.89,YouTube-only
+2026-12-01,motivation,5,12 Things to Let Go of for a Better Life,emerging,trend,go better life,False,74,69,1.07,The Better Life,116.6,0.95,YouTube-only
+2026-12-01,fitness_beginners,1,Beginner workout at home,trend,not_trend,beginner workout home,True,52,45.3,1.14,Jane Fonda's Workout,119.1,1.4,Wikipedia views growing
+2026-12-01,fitness_beginners,2,Home Full-Body WorkoutPlan,trend,not_trend,home full-body workoutplan,False,7,8.3,0.86,,,,YouTube-only
+2026-12-01,fitness_beginners,3,Learn to Backflip with 3 easy exercises,trend,not_trend,learn backflip exercises,False,0,0,1.0,,,,YouTube-only
+2026-12-01,fitness_beginners,4,Comment MEALS for my free high protein easy meal bowl guide Losing WEIGHT and lo,trend,trend,comment meals free high,False,10,30.7,0.35,Free Nutritious Meals,39.9,0.7,YouTube-only
+2026-12-01,fitness_beginners,5,High Pullups Tips,trend,trend,high pullups,False,2,0.3,2.25,,,,YouTube-only
+2026-12-01,tech_reviews,1,4 Free AI Video Generators You Need to Try in 2026,emerging,trend,free ai generators,False,49,52,0.94,Generative AI,1556,0.92,YouTube-only
+2026-12-01,tech_reviews,2,"Vivo V80 5G Unboxing First Look, Camera, Features Full Review New Vivo Smartphon",evergreen,trend,vivo unboxing first look,False,0,3.3,0.23,Vivo (film),308.9,0.96,YouTube-only
+2026-12-01,tech_reviews,3,Brilliant Phone Tips and Unconventional Tricks!,evergreen,not_trend,brilliant phone unconventional,False,1,0.7,1.2,Brilliant Minds,363.1,0.91,YouTube-only
+2026-12-01,tech_reviews,4,Android Phone Me Screen Lock Kaise Lagaye How To Set Screen Lock in Android 2026,evergreen,trend,android phone me screen,False,66,70,0.94,Android 14,296.4,1.0,YouTube-only
+2026-12-01,tech_reviews,5,10 Free Best AI Tools for 2026 For Lifetime,evergreen,trend,free ai tools lifetime,False,31,29.7,1.04,,,,YouTube-only
+2026-12-01,quick_recipes,1,Healthy and high protein moong dal palak chilla,trend,trend,healthy high protein moong,False,1,1.3,0.86,,,,YouTube-only
+2026-12-01,quick_recipes,2,What Makes This Chilli Garlic Potato Rice So Special for Dinner?,trend,trend,chilli garlic potato rice,True,4,1.7,1.87,,,,news growing
+2026-12-01,quick_recipes,3,Crunchy Air Fryer Chocolate Bark Easy Chocolate Nut Clusters ASMR,trend,trend,crunchy air fryer chocolate,False,5,4.3,1.12,,,,YouTube-only
+2026-12-01,quick_recipes,4,One Meal a Day A High-Protein Approach to Fat Loss,trend,not_trend,one meal high-protein approach,False,18,37.7,0.49,School meal,53.4,0.75,YouTube-only
+2026-12-01,quick_recipes,5,Comment MEALS for my free high protein easy meal bowl guide Losing WEIGHT and lo,trend,not_trend,comment meals free high,False,10,30.7,0.35,Free Nutritious Meals,39.9,0.7,YouTube-only
+2026-12-02,motivation,1,3 Mindset Rules That Make People Respect You Build a Powerful Personality,trend,trend,mindset rules people respect,False,2,0.3,2.25,Ainu people,1931.9,0.84,YouTube-only
+2026-12-02,motivation,2,It Took Me 7 Years to Learn This 7 Life Lessons Everyone Must Know,emerging,trend,took me years learn,False,68,73,0.93,Hundred Years' War,2173.9,0.91,YouTube-only
+2026-12-02,motivation,3,UPSC motivational quotes,evergreen,not_trend,upsc motivational quotes,False,0,0,1.0,,,,YouTube-only
+2026-12-02,motivation,4,Discipline Secret Changes Everything,evergreen,not_trend,discipline changes everything,True,4,2.7,1.36,This Changes Everything (book),38.7,0.91,news growing
+2026-12-02,motivation,5,Unlock Your Potential Self-Concept and Manifestation Tips,topic,not_trend,unlock potential self-concept manifestation,False,0,0,1.0,,,,YouTube-only
+2026-12-02,fitness_beginners,1,reduce your full body fat with this Home workout,trend,not_trend,reduce body fat home,True,66,47,1.4,Fat,330.9,1.14,news growing
+2026-12-02,fitness_beginners,2,Comment MEALS for my free high protein easy meal bowl guide Losing WEIGHT and lo,trend,trend,comment meals free high,False,11,25.7,0.45,Free Nutritious Meals,40.9,0.74,YouTube-only
+2026-12-02,fitness_beginners,3,4 Push-Up Variations to Build Serious Strength!,trend,trend,push-up variations strength,True,3,2,1.33,Push-up,182.7,0.99,news growing
+2026-12-02,fitness_beginners,4,How to Use Yoga Blocks for a Deeper Stretch Beginner Friendly,emerging,trend,yoga blocks deeper stretch,False,2,1.3,1.29,Restorative Yoga,13.9,0.83,YouTube-only
+2026-12-02,fitness_beginners,5,Beginner workout at home,evergreen,not_trend,beginner workout home,True,54,47.3,1.14,Jane Fonda's Workout,118.3,1.35,Wikipedia views growing
+2026-12-02,tech_reviews,1,Sidephone - A Modern Dumb Smartphone Unboxing,trend,trend,sidephone modern dumb smartphone,False,0,0.3,0.75,Sidephone,15.4,1.13,YouTube-only
+2026-12-02,tech_reviews,2,3 Useful iPhone Duo Tricks Worth Trying!,trend,trend,useful iphone duo worth,False,67,56,1.19,,,,YouTube-only
+2026-12-02,tech_reviews,3,4 Free AI Video Generators You Need to Try in 2026,emerging,trend,free ai generators,False,49,49.3,0.99,Generative AI,1573.3,0.93,YouTube-only
+2026-12-02,tech_reviews,4,Make Your Phone Battery Last Longer! 2-Minute Battery Saving Trick,emerging,trend,phone battery last longer,False,70,62.7,1.12,Battery charger,80.7,1.11,YouTube-only
+2026-12-02,tech_reviews,5,Samsung Galaxy S26 vs S26 Ultra - One UI 9,evergreen,trend,samsung galaxy ultra one,False,100,100,1.0,Samsung Galaxy S24,365,0.96,YouTube-only
+2026-12-02,quick_recipes,1,50G PROTEIN 360 CALORIES 110KG 89KG,trend,trend,protein calories kg,False,6,5.7,1.05,Protein (nutrient),133.4,0.95,YouTube-only
+2026-12-02,quick_recipes,2,Comment MEALS for my free high protein easy meal bowl guide Losing WEIGHT and lo,trend,not_trend,comment meals free high,False,11,25.7,0.45,Free Nutritious Meals,40.9,0.74,YouTube-only
+2026-12-02,quick_recipes,3,Healthy and high protein moong dal palak chilla,trend,trend,healthy high protein moong,False,2,1.3,1.29,,,,YouTube-only
+2026-12-02,quick_recipes,4,What Makes This Chilli Garlic Potato Rice So Special for Dinner?,trend,trend,chilli garlic potato rice,True,4,1.7,1.87,Chilli Potato,6.6,1.13,news growing
+2026-12-02,quick_recipes,5,"Crispy Garlic Butter Potatoes Simple, Quick Delicious!",trend,trend,crispy garlic butter potatoes,False,19,30.3,0.64,Garlic sauce,52.3,0.93,YouTube-only
+2026-12-04,motivation,1,Motivational Quotes,trend,not_trend,motivational quotes,False,22,33.3,0.67,,,,YouTube-only
+2026-12-04,motivation,2,Self-discipline Habits,trend,not_trend,self-discipline habits,True,28,13.7,1.98,,,,news growing
+2026-12-04,motivation,3,Consistency Leads to Success,emerging,not_trend,consistency leads success,False,2,2.7,0.82,,,,YouTube-only
+2026-12-04,motivation,4,Life-Changing Quotes and Motivational Wisdom,emerging,not_trend,life-changing quotes motivational wisdom,False,9,8.3,1.07,Wisdom,295.9,1.0,YouTube-only
+2026-12-04,motivation,5,Motivation and Discipline,emerging,not_trend,motivation discipline,True,24,18,1.32,Disorders of diminished motivation,97.9,1.05,news growing
+2026-12-04,fitness_beginners,1,Home Full-Body Workout Plans,trend,not_trend,home full-body workout plans,False,67,65,1.03,,,,YouTube-only
+2026-12-04,fitness_beginners,2,"Glutes, Hips, and Core Exercises",emerging,trend,glutes hips core exercises,False,14,12.3,1.12,List of weight training exercises,170,1.27,YouTube-only
+2026-12-04,fitness_beginners,3,Yoga Blocks for Beginner Flexibility Exercises,emerging,trend,yoga blocks beginner flexibility,False,1,0.3,1.5,,,,YouTube-only
+2026-12-04,fitness_beginners,4,Beginner Home Workout,evergreen,not_trend,beginner home workout,False,50,46,1.09,,,,YouTube-only
+2026-12-04,fitness_beginners,5,Fat Loss Tips,evergreen,not_trend,fat loss,False,71,81,0.88,,,,YouTube-only
+2026-12-04,tech_reviews,1,iPhone Duo reviews,trend,trend,iphone duo reviews,False,67,69,0.97,,,,YouTube-only
+2026-12-04,tech_reviews,2,iPhone Duo Tricks,trend,trend,iphone duo,False,100,100,1.0,IPhone Duo,937.3,0.84,YouTube-only
+2026-12-04,tech_reviews,3,Tech Gadgets and Smartphone Reviews,evergreen,not_trend,tech gadgets smartphone reviews,False,68,64,1.06,History of smartphones,361.9,0.79,YouTube-only
+2026-12-04,tech_reviews,4,AI Tools and Generators,evergreen,not_trend,ai tools generators,False,60,62.3,0.96,Generative AI,1612.4,0.97,YouTube-only
+2026-12-04,tech_reviews,5,Stolen Phone and Ringtone Management,evergreen,trend,stolen phone ringtone management,False,0,0,1.0,Mobile phone,1082.3,1.08,YouTube-only
+2026-12-04,quick_recipes,1,High-Protein Weight Loss,trend,not_trend,high-protein weight loss,False,56,54.7,1.02,Weight loss,266.7,0.39,YouTube-only
+2026-12-04,quick_recipes,2,Easy and Delicious Chicken Recipes,trend,not_trend,delicious chicken recipes,False,67,60,1.11,,,,YouTube-only
+2026-12-04,quick_recipes,3,High Protein Meal Ideas,trend,not_trend,high protein meal,False,54,52.7,1.02,,,,YouTube-only
+2026-12-04,quick_recipes,4,Protein and Weight Loss,trend,not_trend,protein weight loss,False,0,56.3,0.02,,,,YouTube-only
+2026-12-04,quick_recipes,5,Quick and Easy Home Cooking,trend,not_trend,home cooking,False,57,68.3,0.84,Cooking,438.9,0.68,YouTube-only

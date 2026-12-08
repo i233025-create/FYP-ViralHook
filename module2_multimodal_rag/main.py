@@ -46,17 +46,48 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 console = Console()
 
 # ── Config ─────────────────────────────────────────────────────────────────────
-INPUT_VIDEOS_DIR     = _WORKSPACE_ROOT / "module1_style_extraction" / "input_videos"
-OUTPUT_PROFILE_PATH  = _MODULE2_DIR / "creator_profile_multimodal.json"
+# One user's folder when the server sets VIRALHOOK_WORKSPACE (pipeline/creator_paths.py)
+from pipeline.creator_paths import CreatorPaths  # noqa: E402
+
+_PATHS               = CreatorPaths.from_env()
+INPUT_VIDEOS_DIR     = _PATHS.input_videos
+OUTPUT_PROFILE_PATH  = _PATHS.multimodal_profile
 ALLOWED_EXTENSIONS   = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
-WHISPER_MODEL        = "base"
+# Only used for a video Module 1 has no transcript for (normally none: Module 2
+# reuses Module 1's large-v3 transcripts and profiles from its ChromaDB).
+WHISPER_MODEL        = os.getenv("MODULE2_WHISPER_MODEL", "base")
 
 
-def main():
+
+def _module1_videos() -> dict:
+    """Module 1's stored videos by file name: their transcript and profile are reused."""
+    try:
+        from module1_style_extraction.vector_store import initialize_vector_store, stored_videos
+        store = initialize_vector_store(str(CreatorPaths.from_env().chroma_db), "video_profiles")
+        return {Path(v["video_url"]).name: v for v in stored_videos(store) if v.get("video_url")}
+    except Exception as e:   # no Module 1 data: every video is transcribed here instead
+        console.print(f"[yellow]⚠ Module 1 data not available ({e}); transcribing here.[/yellow]")
+        return {}
+
+
+def _saved_points() -> dict:
+    """Points of the last run's snapshot by video file name."""
+    try:
+        points = json.loads(_PATHS.qdrant_snapshot.read_text(encoding="utf-8"))["points"]
+        return {Path(p["payload"]["video_path"]).name: p for p in points}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def main(add: bool = False):
+    """
+    Command line: analyse every input video and write the multimodal profile.
+    add (--add): videos analysed in the last run keep their measurements.
+    """
     console.print(Panel.fit(
         "[bold cyan]Module 2: Multimodal RAG Pipeline[/bold cyan]\n"
-        "  → Transcription:   Whisper (reused from Module 1)\n"
-        "  → Text Profile:    LLM via Groq\n"
+        "  → Transcription:   reused from Module 1 (ChromaDB)\n"
+        "  → Text Profile:    reused from Module 1 (LLM only as a fallback)\n"
         "  → Visual:          CLIP ViT-B/32 (open-clip-torch)\n"
         "  → Shot Detection:  PySceneDetect\n"
         "  → Audio:           librosa\n"
@@ -66,11 +97,12 @@ def main():
     ))
 
     # ── Pre-flight checks ──────────────────────────────────────────────────────
+    # Text profiling uses the shared LLM client (local Ollama by default)
     groq_api_key = os.getenv("GROQ_API_KEY", "")
-    if not groq_api_key:
-        console.print("[red]✗ GROQ_API_KEY not found in .env[/red]")
+    if os.getenv("LLM_PROVIDER", "ollama").lower() == "groq" and not groq_api_key:
+        console.print("[red]✗ LLM_PROVIDER=groq but GROQ_API_KEY not found in .env[/red]")
         sys.exit(1)
-    console.print(f"[green]✓ GROQ_API_KEY detected[/green]")
+    console.print(f"[green]✓ LLM provider: {os.getenv('LLM_PROVIDER', 'ollama')}[/green]")
 
     if not INPUT_VIDEOS_DIR.exists():
         console.print(f"[red]✗ Input video directory not found: {INPUT_VIDEOS_DIR}[/red]")
@@ -103,19 +135,36 @@ def main():
 
     from module2_multimodal_rag.multimodal_profiler import (
         process_video,
+        reuse_video,
         build_multimodal_creator_profile,
     )
 
-    all_results = []
-    for idx, video_path in enumerate(video_files, start=1):
-        console.rule(f"[bold]Video {idx}/{len(video_files)}: {video_path.name}[/bold]")
+    module1 = _module1_videos()
+    console.print(f"[green]✓ Module 1 transcripts + profiles found for "
+                  f"{sum(1 for v in video_files if v.name in module1)}/{len(video_files)} video(s)[/green]")
+
+    saved = _saved_points() if add else {}
+    all_results, new_files = [], []
+    for video_path in video_files:
+        point = saved.get(video_path.name)
+        result = reuse_video(point, module1.get(video_path.name), qdrant_client) if point else None
+        if result:
+            all_results.append(result)
+        else:
+            new_files.append(video_path)
+    if add:
+        console.print(f"[green]✓ {len(all_results)} video(s) already analysed, {len(new_files)} to analyse[/green]")
+
+    for idx, video_path in enumerate(new_files, start=1):
+        console.rule(f"[bold]Video {idx}/{len(new_files)}: {video_path.name}[/bold]")
         result = process_video(
             video_path=str(video_path),
             video_index=idx,
-            total_videos=len(video_files),
+            total_videos=len(new_files),
             qdrant_client=qdrant_client,
             groq_api_key=groq_api_key,
             whisper_model_size=WHISPER_MODEL,
+            module1_video=module1.get(video_path.name),
             verbose=True,
         )
         all_results.append(result)
@@ -124,6 +173,11 @@ def main():
             console.print(f"  [yellow]⚠ {len(result['errors'])} non-fatal error(s):[/yellow]")
             for err in result["errors"]:
                 console.print(f"    · {err}")
+
+    if not any(any(r.get("visual_vector") or []) for r in all_results):
+        console.print("[red]✗ Visual (CLIP) branch failed for every video — refusing to save "
+                      "zero vectors. See the errors above.[/red]")
+        sys.exit(1)
 
     # ── Build master multimodal profile ───────────────────────────────────────
     console.rule("[bold cyan]Synthesising Multimodal Creator Profile[/bold cyan]")
@@ -142,7 +196,7 @@ def main():
     # ── Save Qdrant snapshot for scripting agent to reload ─────────────────────
     # Scripting agent reads this file to load multimodal retrieval context
     from module2_multimodal_rag.qdrant_store import get_all_profiles
-    snapshot_path = _MODULE2_DIR / "qdrant_snapshot.json"
+    snapshot_path = _PATHS.qdrant_snapshot
     snapshot_points = []
     for r in all_results:
         if r.get("text_vector") and r.get("visual_vector"):
@@ -186,4 +240,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(add="--add" in sys.argv[1:])

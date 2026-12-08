@@ -1,3 +1,4 @@
+"""Manual check: run the Scripting Agent without the server."""
 import sys, traceback
 sys.path.insert(0, '.')
 
